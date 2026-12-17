@@ -5,7 +5,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"time"
 
@@ -27,7 +26,7 @@ func runClient(app *App, now bool) error {
 	}
 	for {
 		if err := syncOnce(app); err != nil {
-			record.Warn(err)
+			record.Warn("sync:", err)
 		}
 		time.Sleep(interval)
 	}
@@ -40,7 +39,7 @@ func syncOnce(app *App) error {
 		return err
 	}
 	defer conn.Close()
-	if err := tunnel.SendHello(conn, app.Config.Name); err != nil {
+	if err := tunnel.SendHello(conn, app.Config.Name, app.Config.Delete); err != nil {
 		return err
 	}
 	channel, err := tunnel.Wrap(conn, app.Config.Token)
@@ -48,102 +47,102 @@ func syncOnce(app *App) error {
 		return err
 	}
 	defer channel.Close()
+	record.Info("syncing to", address, "as", app.Config.Name)
 
-	var manifest msg
-	if err := channel.ReadJSON(&manifest); err != nil {
-		return err
-	}
-	if manifest.Type != msgManifest {
-		return fmt.Errorf("expected manifest")
-	}
-	serverFiles := map[string]fileInfo{}
-	for _, file := range manifest.Files {
-		serverFiles[file.Path] = file
-	}
-
-	local, err := scan(app.Dir, app.Config.Ignore)
-	if err != nil {
-		return err
-	}
-
-	pending := []string{}
-	for path, remote := range serverFiles {
-		current, ok := local[path]
-		if !ok || current.Size() != remote.Size || current.ModTime().Unix() != remote.Mtime {
-			pending = append(pending, path)
+	deletes := 0
+	if app.Config.Delete {
+		var err error
+		deletes, err = checkDeletions(app, channel)
+		if err != nil {
+			return err
 		}
 	}
-	sort.Strings(pending)
 
-	items := make([]hashItem, 0, len(pending))
-	for _, path := range pending {
-		hash := ""
-		if _, ok := local[path]; ok {
-			hash, err = hashFile(filepath.Join(app.Dir, filepath.FromSlash(path)))
-			if err != nil {
-				return err
-			}
-		}
-		items = append(items, hashItem{Path: path, Hash: hash})
-	}
-	if err := channel.WriteJSON(msg{Type: msgHashes, Items: items}); err != nil {
-		return err
-	}
-
-	var response msg
-	if err := channel.ReadJSON(&response); err != nil {
-		return err
-	}
-	if response.Type != msgHashes {
-		return fmt.Errorf("expected hashes")
-	}
-	serverHashes := map[string]string{}
-	for _, item := range response.Items {
-		serverHashes[item.Path] = item.Hash
-	}
-
-	requests := []string{}
-	for _, item := range items {
-		if serverHashes[item.Path] != item.Hash {
-			requests = append(requests, item.Path)
-		}
-	}
-	if err := channel.WriteJSON(msg{Type: msgRequest, Paths: requests}); err != nil {
-		return err
-	}
-
+	unchanged, touches, downloads := 0, 0, 0
 	for {
 		var message msg
 		if err := channel.ReadJSON(&message); err != nil {
 			return err
 		}
 		switch message.Type {
-		case msgFile:
-			remote, ok := serverFiles[message.Path]
-			if !ok {
-				return fmt.Errorf("unexpected file: %s", message.Path)
-			}
-			if err := receiveFile(app, channel, message.Path, message.Size, remote.Mtime); err != nil {
+		case msgInfo:
+			ok, err := decide(app, channel, message)
+			if err != nil {
 				return err
 			}
-
-		case msgDone:
-			if app.Config.Delete {
-				for path := range local {
-					if _, ok := serverFiles[path]; !ok {
-						full := filepath.Join(app.Dir, filepath.FromSlash(path))
-						if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
-							return err
-						}
-					}
-				}
+			if ok {
+				unchanged++
 			}
+		case msgTouch:
+			full := filepath.Join(app.Dir, filepath.FromSlash(message.Path))
+			stamp := time.Unix(message.Mtime, 0)
+			if err := os.Chtimes(full, stamp, stamp); err != nil {
+				return err
+			}
+			touches++
+		case msgFile:
+			if err := receiveFile(app, channel, message.Path, message.Size, message.Mtime); err != nil {
+				return err
+			}
+			downloads++
+		case msgDone:
+			record.Info("done", "downloaded:", downloads, "touched:", touches,
+				"unchanged:", unchanged, "deleted:", deletes)
 			return nil
-
 		default:
 			return fmt.Errorf("unexpected message: %s", message.Type)
 		}
 	}
+}
+
+func checkDeletions(app *App, channel *tunnel.Conn) (int, error) {
+	deletes := 0
+	err := walk(app.Dir, app.Config.Ignore, func(path string, _ os.FileInfo) error {
+		if err := channel.WriteJSON(msg{Type: msgCheck, Path: path}); err != nil {
+			return err
+		}
+		var reply msg
+		if err := channel.ReadJSON(&reply); err != nil {
+			return err
+		}
+		if reply.Type != msgCheck || reply.Path != path {
+			return fmt.Errorf("unexpected check reply for %s", path)
+		}
+		if !reply.Exists {
+			if err := os.Remove(filepath.Join(app.Dir, filepath.FromSlash(path))); err != nil {
+				return err
+			}
+			deletes++
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if err := channel.WriteJSON(msg{Type: msgCheck, Path: ""}); err != nil {
+		return 0, err
+	}
+	return deletes, nil
+}
+
+func decide(app *App, channel *tunnel.Conn, info msg) (bool, error) {
+	full := filepath.Join(app.Dir, filepath.FromSlash(info.Path))
+	current, err := os.Stat(full)
+	if err == nil && current.Size() == info.Size && current.ModTime().Unix() == info.Mtime {
+		return true, channel.WriteJSON(msg{Type: msgDecide, Path: info.Path, Ok: true})
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+
+	hash := ""
+	if err == nil {
+		hash, err = hashFile(full)
+		if err != nil {
+			return false, err
+		}
+	}
+	return false, channel.WriteJSON(msg{Type: msgDecide, Path: info.Path, Hash: hash})
 }
 
 func receiveFile(app *App, channel *tunnel.Conn, path string, size int64, mtime int64) error {

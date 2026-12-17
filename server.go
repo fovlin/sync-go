@@ -28,115 +28,127 @@ func runServer(app *App) error {
 		}
 		go func() {
 			defer conn.Close()
-			name, err := tunnel.ReceiveHello(conn)
+			name, check, err := tunnel.ReceiveHello(conn)
 			if err != nil {
 				record.Warn(err)
 				return
 			}
 			entry, err := app.serverEntry(name)
 			if err != nil {
-				record.Warn(err)
+				record.Warn("client", name, err)
 				return
 			}
 			channel, err := tunnel.Wrap(conn, entry.Token)
 			if err != nil {
-				record.Warn(err)
+				record.Warn("client", name, err)
 				return
 			}
+			record.Info("client", name, "connected")
+			if check {
+				if err := handleChecks(entry, channel); err != nil {
+					record.Warn("client", name, err)
+					return
+				}
+			}
 			if err := serve(entry, channel); err != nil {
-				record.Warn(err)
+				record.Warn("client", name, err)
 			}
 		}()
 	}
 }
 
+func handleChecks(entry ServerEntry, channel *tunnel.Conn) error {
+	for {
+		var request msg
+		if err := channel.ReadJSON(&request); err != nil {
+			return err
+		}
+		if request.Type != msgCheck {
+			return fmt.Errorf("expected check")
+		}
+		if request.Path == "" {
+			return nil
+		}
+		full := filepath.Join(entry.Dir, filepath.FromSlash(request.Path))
+		exists := false
+		if info, err := os.Stat(full); err == nil && info.Mode().IsRegular() {
+			exists = true
+		}
+		if err := channel.WriteJSON(msg{Type: msgCheck, Path: request.Path, Exists: exists}); err != nil {
+			return err
+		}
+	}
+}
+
 func serve(entry ServerEntry, channel *tunnel.Conn) error {
-	files, err := scan(entry.Dir, entry.Ignore)
+	unchanged, touches, downloads := 0, 0, 0
+	err := walk(entry.Dir, entry.Ignore, func(path string, info os.FileInfo) error {
+		mtime := info.ModTime().Unix()
+		if err := channel.WriteJSON(msg{Type: msgInfo, Path: path, Mtime: mtime, Size: info.Size()}); err != nil {
+			return err
+		}
+
+		var decision msg
+		if err := channel.ReadJSON(&decision); err != nil {
+			return err
+		}
+		if decision.Type != msgDecide || decision.Path != path {
+			return fmt.Errorf("unexpected decision for %s", path)
+		}
+		if decision.Ok {
+			unchanged++
+			return nil
+		}
+
+		full := filepath.Join(entry.Dir, filepath.FromSlash(path))
+		hash, err := hashFile(full)
+		if err != nil {
+			return err
+		}
+		if hash == decision.Hash {
+			touches++
+			return channel.WriteJSON(msg{Type: msgTouch, Path: path, Mtime: mtime})
+		}
+
+		if err := sendFile(channel, full, path, info.Size(), mtime); err != nil {
+			return err
+		}
+		downloads++
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-
-	manifest := make([]fileInfo, 0, len(files))
-	for _, path := range sortedFiles(files) {
-		info := files[path]
-		manifest = append(manifest, fileInfo{
-			Path:  path,
-			Mtime: info.ModTime().Unix(),
-			Size:  info.Size(),
-		})
-	}
-	if err := channel.WriteJSON(msg{Type: msgManifest, Files: manifest}); err != nil {
-		return err
-	}
-
-	var hashes msg
-	if err := channel.ReadJSON(&hashes); err != nil {
-		return err
-	}
-	if hashes.Type != msgHashes {
-		return fmt.Errorf("expected hashes")
-	}
-	items := make([]hashItem, 0, len(hashes.Items))
-	for _, item := range hashes.Items {
-		hash := ""
-		if _, ok := files[item.Path]; ok {
-			hash, err = hashFile(filepath.Join(entry.Dir, filepath.FromSlash(item.Path)))
-			if err != nil {
-				return err
-			}
-		}
-		items = append(items, hashItem{Path: item.Path, Hash: hash})
-	}
-	if err := channel.WriteJSON(msg{Type: msgHashes, Items: items}); err != nil {
-		return err
-	}
-
-	var request msg
-	if err := channel.ReadJSON(&request); err != nil {
-		return err
-	}
-	if request.Type != msgRequest {
-		return fmt.Errorf("expected request")
-	}
-	for _, path := range request.Paths {
-		info, ok := files[path]
-		if !ok {
-			continue
-		}
-		full := filepath.Join(entry.Dir, filepath.FromSlash(path))
-		file, err := os.Open(full)
-		if err != nil {
-			return err
-		}
-		err = channel.WriteJSON(msg{Type: msgFile, Path: path, Size: info.Size()})
-		if err != nil {
-			file.Close()
-			return err
-		}
-
-		buffer := make([]byte, chunkSize)
-		for {
-			read, err := file.Read(buffer)
-			if read > 0 {
-				if writeErr := channel.WriteBinary(buffer[:read]); writeErr != nil {
-					file.Close()
-					return writeErr
-				}
-			}
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				file.Close()
-				return err
-			}
-		}
-		file.Close()
-	}
-
 	if err := channel.WriteJSON(msg{Type: msgDone}); err != nil {
 		return err
 	}
-	record.Info(entry.Name, "files:", len(request.Paths))
+	record.Info(entry.Name, "downloaded:", downloads, "touched:", touches, "unchanged:", unchanged)
 	return nil
+}
+
+func sendFile(channel *tunnel.Conn, full, path string, size int64, mtime int64) error {
+	file, err := os.Open(full)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+
+	if err := channel.WriteJSON(msg{Type: msgFile, Path: path, Size: size, Mtime: mtime}); err != nil {
+		return err
+	}
+	buffer := make([]byte, chunkSize)
+	for {
+		read, err := file.Read(buffer)
+		if read > 0 {
+			if writeErr := channel.WriteBinary(buffer[:read]); writeErr != nil {
+				return writeErr
+			}
+		}
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
 }

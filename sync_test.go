@@ -29,16 +29,16 @@ func TestIgnored(t *testing.T) {
 func TestHelloAndTunnel(t *testing.T) {
 	left, right := net.Pipe()
 	go func() {
-		if err := tunnel.SendHello(left, "test-client"); err != nil {
+		if err := tunnel.SendHello(left, "test-client", false); err != nil {
 			t.Error(err)
 		}
 	}()
-	name, err := tunnel.ReceiveHello(right)
+	name, check, err := tunnel.ReceiveHello(right)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if name != "test-client" {
-		t.Fatalf("unexpected name: %q", name)
+	if name != "test-client" || check {
+		t.Fatalf("unexpected hello: %q %v", name, check)
 	}
 
 	a, err := tunnel.Wrap(left, "secret")

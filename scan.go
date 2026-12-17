@@ -7,12 +7,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 )
 
-func scan(root string, ignore []string) (map[string]os.FileInfo, error) {
-	files := map[string]os.FileInfo{}
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+func walk(root string, ignore []string, visit func(string, os.FileInfo) error) error {
+	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -39,22 +37,8 @@ func scan(root string, ignore []string) (map[string]os.FileInfo, error) {
 		if err != nil {
 			return err
 		}
-		files[rel] = info
-		return nil
+		return visit(rel, info)
 	})
-	if err != nil {
-		return nil, err
-	}
-	return files, nil
-}
-
-func sortedFiles(files map[string]os.FileInfo) []string {
-	paths := make([]string, 0, len(files))
-	for path := range files {
-		paths = append(paths, path)
-	}
-	sort.Strings(paths)
-	return paths
 }
 
 func hashFile(path string) (string, error) {

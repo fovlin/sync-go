@@ -70,19 +70,25 @@ Relative dirs resolve against the directory containing the config file.
 
 ## How sync works
 
-There is no index file. The client sends its name in a short plaintext handshake,
-then the session is encrypted with AES-GCM using a key derived from that client's
-token.
+There is no index file and no full file list is ever built. The client sends its
+name and deletion flag in a short plaintext handshake, then the session is
+encrypted with AES-GCM using a key derived from that client's token.
 
-Each round the server sends the current file list (path, mtime, size). The client
-compares it with its own files: a missing file, a size mismatch or an mtime
-mismatch (seconds) is a candidate. Both sides then exchange SHA-256 hashes only
-for those candidates; equal hashes just confirm no transfer, different ones are
-downloaded. After each download the client sets the local mtime to the server's
-value with `os.Chtimes`, so stable files are skipped on the next round.
+When the client's `delete` is enabled, the session starts with a streaming check:
+the client walks its directory and asks the server about each path one by one,
+deleting the ones the server no longer has.
 
-A local file absent from the server's list is deleted only when the client's
-`delete` is enabled. Ignore patterns should match on both sides.
+Then the server walks its directory one file at a time. For each file it sends
+`info {path, mtime, size}`; the client replies `decide` with `ok` when its local
+file matches (no hash computed), or with its SHA-256 hash when the file is
+missing or its size/seconds-level mtime differs. The server hashes only those
+candidates: equal hashes produce a `touch` command that aligns the local mtime,
+different hashes produce a `file` transfer. After writing a file the client uses
+`os.Chtimes`, so stable files are skipped on the next round. The walk ends with
+`done`.
+
+Both sides stream one file per exchange, so memory use does not grow with the
+number of files. Ignore patterns should match on both sides.
 
 ## License
 
