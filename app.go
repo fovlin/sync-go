@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 type App struct {
@@ -55,7 +56,7 @@ func LoadApp(projectRoot, configFile string) (*App, error) {
 		return nil, fmt.Errorf("%s: no items", absolute)
 	}
 
-	app := &App{Role: file.Role}
+	app := &App{Role: file.Role, Servers: ServerConfig{}}
 	if file.Role == "server" {
 		app.Addr = firstNonEmpty(file.Addr, defaultAddr)
 		app.Port = file.Port
@@ -86,11 +87,15 @@ func LoadApp(projectRoot, configFile string) (*App, error) {
 			if err := json.Unmarshal(raw, &entry); err != nil {
 				return nil, fmt.Errorf("item %d: %w", index, err)
 			}
-			app.Servers = append(app.Servers, entry)
+			name := strings.TrimSpace(entry.Name)
+			if _, ok := app.Servers[name]; ok {
+				return nil, fmt.Errorf("item %d: duplicate name: %s", index, name)
+			}
+			app.Servers[name] = entry
 		}
 	}
 	if file.Role == "server" {
-		if err := prepareServerConfig(&app.Servers, root); err != nil {
+		if err := prepareServerConfig(app.Servers, root); err != nil {
 			return nil, fmt.Errorf("%s: %w", absolute, err)
 		}
 	}

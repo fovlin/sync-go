@@ -29,12 +29,11 @@ type Writer struct {
 }
 
 type helloMsg struct {
-	Name  string `json:"name"`
-	Check bool   `json:"check"`
+	Name string `json:"name"`
 }
 
-func SendHello(conn net.Conn, name string, check bool) error {
-	data, err := json.Marshal(helloMsg{Name: name, Check: check})
+func SendHello(conn net.Conn, name string) error {
+	data, err := json.Marshal(helloMsg{Name: name})
 	if err != nil {
 		return err
 	}
@@ -47,24 +46,24 @@ func SendHello(conn net.Conn, name string, check bool) error {
 	return err
 }
 
-func ReceiveHello(conn net.Conn) (string, bool, error) {
+func ReceiveHello(conn net.Conn) (string, error) {
 	var header [4]byte
 	if _, err := io.ReadFull(conn, header[:]); err != nil {
-		return "", false, err
+		return "", err
 	}
 	size := binary.BigEndian.Uint32(header[:])
 	if size == 0 || size > 4096 {
-		return "", false, fmt.Errorf("invalid hello size: %d", size)
+		return "", fmt.Errorf("invalid hello size: %d", size)
 	}
 	data := make([]byte, size)
 	if _, err := io.ReadFull(conn, data); err != nil {
-		return "", false, err
+		return "", err
 	}
 	var hello helloMsg
 	if err := json.Unmarshal(data, &hello); err != nil {
-		return "", false, err
+		return "", err
 	}
-	return hello.Name, hello.Check, nil
+	return hello.Name, nil
 }
 
 func Wrap(conn net.Conn, token string) (*Conn, error) {

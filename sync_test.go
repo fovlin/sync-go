@@ -72,16 +72,16 @@ func TestIgnored(t *testing.T) {
 func TestHelloAndTunnel(t *testing.T) {
 	left, right := net.Pipe()
 	go func() {
-		if err := tunnel.SendHello(left, "test-client", false); err != nil {
+		if err := tunnel.SendHello(left, "test-client"); err != nil {
 			t.Error(err)
 		}
 	}()
-	name, check, err := tunnel.ReceiveHello(right)
+	name, err := tunnel.ReceiveHello(right)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if name != "test-client" || check {
-		t.Fatalf("unexpected hello: %q %v", name, check)
+	if name != "test-client" {
+		t.Fatalf("unexpected hello: %q", name)
 	}
 
 	a, err := tunnel.Wrap(left, "secret")
@@ -157,8 +157,9 @@ func TestLoadApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	entry, ok := app.Servers["c1"]
 	if app.Role != "server" || app.Addr != "0.0.0.0" || app.Port != 12080 ||
-		len(app.Clients) != 0 || len(app.Servers) != 1 || app.Servers[0].Dir != filepath.Join(root, "shared") {
+		len(app.Clients) != 0 || len(app.Servers) != 1 || !ok || entry.Dir != filepath.Join(root, "shared") {
 		t.Fatalf("unexpected server app: %+v", app)
 	}
 }

@@ -1,8 +1,20 @@
 package main
 
-import "sync"
+import (
+	"path/filepath"
+	"strings"
+	"sync"
+)
 
 const pipelineSize = 64
+
+func safeRel(value string) bool {
+	if value == "" || filepath.IsAbs(value) {
+		return false
+	}
+	clean := filepath.ToSlash(filepath.Clean(value))
+	return clean != "." && clean != ".." && !strings.HasPrefix(clean, "../")
+}
 
 type stats struct {
 	mu        sync.Mutex
@@ -44,7 +56,7 @@ type fileInfo struct {
 type msg struct {
 	Type   string `json:"type"`
 	Path   string `json:"path,omitempty"`
-	Exists bool   `json:"exists,omitempty"`
+	Passed bool   `json:"passed,omitempty"`
 	Mtime  int64  `json:"mtime,omitempty"`
 	Size   int64  `json:"size,omitempty"`
 	Ok     bool   `json:"ok,omitempty"`
@@ -52,10 +64,12 @@ type msg struct {
 }
 
 const (
-	msgCheck  = "check"
-	msgInfo   = "info"
-	msgDecide = "decide"
-	msgTouch  = "touch"
-	msgFile   = "file"
-	msgDone   = "done"
+	msgCheck   = "check"
+	msgChecked = "checked"
+	msgInfo    = "info"
+	msgDecide  = "decide"
+	msgTouch   = "touch"
+	msgFile    = "file"
+	msgEnd     = "end"
+	msgDone    = "done"
 )

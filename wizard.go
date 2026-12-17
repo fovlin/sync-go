@@ -162,11 +162,11 @@ func runWizard(path string) error {
 				return err
 			}
 			entry := ServerEntry{Name: name, Dir: dir, Token: token, Ignore: ignore}
-			servers := ServerConfig{entry}
-			if err := prepareServerConfig(&servers, root); err != nil {
+			servers := ServerConfig{entry.Name: entry}
+			if err := prepareServerConfig(servers, root); err != nil {
 				return err
 			}
-			file.Items = append(file.Items, servers[0])
+			file.Items = append(file.Items, servers[name])
 		}
 	}
 

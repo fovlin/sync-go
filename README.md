@@ -109,24 +109,27 @@ sync on its own.
 ## How sync works
 
 There is no index file and no full file list is built. The client sends its name
-and deletion flag in a short plaintext handshake, then the session is encrypted
-with AES-GCM using a key derived from that client's token.
+in a short plaintext handshake, then the session is encrypted with AES-GCM using
+a key derived from that client's token.
 
-When the client's `delete` is enabled, the session starts with a streaming check:
-the client walks its directory and asks the server about each path one by one,
-deleting the ones the server no longer has.
+Both sides run a single command dispatcher; there are no phases. Every command
+carries its own path context, so frames can be handled in any order:
 
-Then the server walks its directory one file at a time. For each file it sends
-`info {path, mtime, size}`; the client replies `decide` with `ok` when its local
-file matches (no hash computed), or with its SHA-256 hash when the file is missing
-or its size/seconds-level mtime differs. The server hashes only those candidates:
-equal hashes produce a `touch` command that aligns the local mtime, different
-hashes produce a `file` transfer. After writing a file the client uses
-`os.Chtimes`, so stable files are skipped on the next round. The walk ends with
-`done`.
+- When the client's `delete` is enabled, an independent producer walks its local
+  directory and sends `check {path}` commands (64 in flight). The server executes
+  each one and replies `checked {path, passed}`; the client deletes local files
+  that did not pass.
+- The server walks its directory and streams `info {path, mtime, size}` frames.
+  The client replies `decide {path, ok|hash}`; matching files need no hash. The
+  server hashes only candidates and answers `touch` or `file`.
+- After writing a file the client uses `os.Chtimes`, so stable files are skipped
+  next round.
+- The client finishes its commands with `end {count}`; once the server has sent
+  every `info`, received every `decide` and finished all workers, it sends `done`.
 
-Both sides stream one file per exchange, so memory use does not grow with the
-number of files. Ignore patterns should match on both sides.
+Concurrency is bounded by 64 in-flight items on each side and 64 workers total on
+the server, so memory does not grow with the number of files. Ignore patterns
+should match on both sides.
 
 ## License
 

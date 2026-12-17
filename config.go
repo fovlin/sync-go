@@ -35,7 +35,7 @@ type ServerEntry struct {
 	Ignore []string `json:"ignore"`
 }
 
-type ServerConfig []ServerEntry
+type ServerConfig map[string]ServerEntry
 
 type ConfigFile struct {
 	Role  string            `json:"role"`
@@ -98,25 +98,19 @@ func (config Config) duration() (time.Duration, error) {
 	return value, nil
 }
 
-func prepareServerConfig(servers *ServerConfig, root string) error {
-	seen := map[string]bool{}
-	for index := range *servers {
-		entry := &(*servers)[index]
-		entry.Name = strings.TrimSpace(entry.Name)
+func prepareServerConfig(servers ServerConfig, root string) error {
+	for name, entry := range servers {
+		entry.Name = strings.TrimSpace(name)
 		entry.Dir = strings.TrimSpace(entry.Dir)
 		entry.Token = strings.TrimSpace(entry.Token)
-		if !safeName(entry.Name) {
-			return fmt.Errorf("entry %d: invalid name", index)
+		if !safeName(name) {
+			return fmt.Errorf("invalid name: %s", name)
 		}
-		if seen[entry.Name] {
-			return fmt.Errorf("duplicate name: %s", entry.Name)
-		}
-		seen[entry.Name] = true
 		if entry.Dir == "" {
-			return fmt.Errorf("%s: dir is required", entry.Name)
+			return fmt.Errorf("%s: dir is required", name)
 		}
 		if entry.Token == "" {
-			return fmt.Errorf("%s: token is required", entry.Name)
+			return fmt.Errorf("%s: token is required", name)
 		}
 		if !filepath.IsAbs(entry.Dir) {
 			entry.Dir = filepath.Join(root, entry.Dir)
@@ -124,6 +118,7 @@ func prepareServerConfig(servers *ServerConfig, root string) error {
 		if entry.Ignore == nil {
 			entry.Ignore = []string{}
 		}
+		servers[name] = entry
 	}
 	return nil
 }
