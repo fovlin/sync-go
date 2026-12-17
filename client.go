@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 
 	"acovia.net/sync-go/internal/record"
@@ -52,44 +53,94 @@ func syncOnce(config *Config) error {
 
 	deletes := 0
 	if config.Delete {
-		var err error
 		deletes, err = checkDeletions(config, channel)
 		if err != nil {
 			return err
 		}
 	}
 
-	unchanged, touches, downloads := 0, 0, 0
+	var (
+		mu       sync.Mutex
+		firstErr error
+	)
+	fail := func(err error) {
+		if err == nil {
+			return
+		}
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		mu.Unlock()
+	}
+	getErr := func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		return firstErr
+	}
+
+	sem := make(chan struct{}, pipelineSize)
+	var wg sync.WaitGroup
+	st := &stats{}
+
 	for {
 		var message msg
 		if err := channel.ReadJSON(&message); err != nil {
+			if workerErr := getErr(); workerErr != nil {
+				return workerErr
+			}
 			return err
 		}
 		switch message.Type {
 		case msgInfo:
-			ok, err := decide(config, channel, message)
-			if err != nil {
-				return err
+			if !safeRel(message.Path) {
+				return fmt.Errorf("unsafe path: %s", message.Path)
 			}
-			if ok {
-				unchanged++
-			}
+			wg.Add(1)
+			go func(info msg) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				ok, err := decide(config, channel, info)
+				if err != nil {
+					fail(err)
+					return
+				}
+				if ok {
+					st.ok()
+				}
+			}(message)
+
 		case msgTouch:
+			if !safeRel(message.Path) {
+				return fmt.Errorf("unsafe path: %s", message.Path)
+			}
 			full := filepath.Join(config.Dir, filepath.FromSlash(message.Path))
 			stamp := time.Unix(message.Mtime, 0)
 			if err := os.Chtimes(full, stamp, stamp); err != nil {
 				return err
 			}
-			touches++
+			st.touched()
+
 		case msgFile:
+			if !safeRel(message.Path) {
+				return fmt.Errorf("unsafe path: %s", message.Path)
+			}
 			if err := receiveFile(config, channel, message.Path, message.Size, message.Mtime); err != nil {
 				return err
 			}
-			downloads++
+			st.downloaded()
+
 		case msgDone:
+			wg.Wait()
+			if err := getErr(); err != nil {
+				return err
+			}
+			unchanged, touches, downloads := st.read()
 			record.Info("done", "downloaded:", downloads, "touched:", touches,
 				"unchanged:", unchanged, "deleted:", deletes)
 			return nil
+
 		default:
 			return fmt.Errorf("unexpected message: %s", message.Type)
 		}
@@ -97,27 +148,88 @@ func syncOnce(config *Config) error {
 }
 
 func checkDeletions(config *Config, channel *tunnel.Conn) (int, error) {
-	deletes := 0
-	err := walk(config.Dir, config.Ignore, func(path string, _ os.FileInfo) error {
-		if err := channel.WriteJSON(msg{Type: msgCheck, Path: path}); err != nil {
-			return err
+	var (
+		mu       sync.Mutex
+		firstErr error
+	)
+	fail := func(err error) {
+		if err == nil {
+			return
 		}
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		mu.Unlock()
+	}
+	getErr := func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		return firstErr
+	}
+
+	paths := make(chan string, pipelineSize)
+	go func() {
+		defer close(paths)
+		fail(walk(config.Dir, config.Ignore, func(path string, _ os.FileInfo) error {
+			paths <- path
+			return nil
+		}))
+	}()
+
+	pending := map[string]bool{}
+	pathsDone := false
+	deletes := 0
+
+	for !(pathsDone && len(pending) == 0) {
+		if len(pending) == 0 && !pathsDone {
+			path, ok := <-paths
+			if !ok {
+				pathsDone = true
+				continue
+			}
+			pending[path] = true
+			if err := channel.WriteJSON(msg{Type: msgCheck, Path: path}); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		for !pathsDone && len(pending) < pipelineSize {
+			select {
+			case path, ok := <-paths:
+				if !ok {
+					pathsDone = true
+					break
+				}
+				pending[path] = true
+				if err := channel.WriteJSON(msg{Type: msgCheck, Path: path}); err != nil {
+					return 0, err
+				}
+			default:
+			}
+		}
+		if len(pending) == 0 {
+			continue
+		}
+
 		var reply msg
 		if err := channel.ReadJSON(&reply); err != nil {
-			return err
+			return 0, err
 		}
-		if reply.Type != msgCheck || reply.Path != path {
-			return fmt.Errorf("unexpected check reply for %s", path)
+		if reply.Type != msgCheck || !pending[reply.Path] {
+			fail(fmt.Errorf("unexpected check reply for %s", reply.Path))
+			continue
 		}
+		delete(pending, reply.Path)
 		if !reply.Exists {
-			if err := os.Remove(filepath.Join(config.Dir, filepath.FromSlash(path))); err != nil {
-				return err
+			if err := os.Remove(filepath.Join(config.Dir, filepath.FromSlash(reply.Path))); err != nil {
+				return 0, err
 			}
 			deletes++
 		}
-		return nil
-	})
-	if err != nil {
+	}
+
+	if err := getErr(); err != nil {
 		return 0, err
 	}
 	if err := channel.WriteJSON(msg{Type: msgCheck, Path: ""}); err != nil {
