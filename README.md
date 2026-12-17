@@ -22,15 +22,15 @@ sync-go reload [-c config/sync.json] [--now]    # restart with the current confi
 
 If the config file does not exist, an interactive wizard creates it.
 
-By default the process forks into the background and prints its PID. Use `run`
-to keep it in the foreground. `stop` signals the daemon; `reload` stops it and
-starts it again so config changes take effect. Daemon output is appended to
-`~/.local/share/sync-go/sync-go.log`.
+By default the process forks into the background and prints its PID and log path.
+Use `run` to keep it in the foreground. `stop` signals the daemon; `reload`
+stops it and starts it again so config changes take effect.
 
-The client and the server each have one instance lock and one PID file
-(`sync-go-c.pid` and `sync-go-s.pid`) under `~/.local/share/sync-go/`, so one
-machine runs at most one client process and one server process. Stale PID files
-are harmless: the lock port decides whether an instance is running.
+The current directory is the workspace: its single instance lock and PID live in
+`./lock.pid`, and daemon output goes to `logs/YYYY-MM-DD.log`. A second start on
+the same day writes `logs/YYYY-MM-DD-1.log`, then `-2.log`, and so on. A workspace
+runs at most one process; a stale `lock.pid` is harmless because the lock port
+decides whether an instance is running.
 
 ## Configuration
 

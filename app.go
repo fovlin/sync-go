@@ -24,33 +24,6 @@ func resolveConfigPath(projectRoot, configFile string) (string, error) {
 	return filepath.Abs(path)
 }
 
-func loadConfigFile(configFile string) (ConfigFile, string, error) {
-	absolute, err := resolveConfigPath(".", configFile)
-	if err != nil {
-		return ConfigFile{}, "", err
-	}
-	data, err := os.ReadFile(absolute)
-	if err != nil {
-		return ConfigFile{}, absolute, err
-	}
-	var file ConfigFile
-	if err := json.Unmarshal(data, &file); err != nil {
-		return ConfigFile{}, absolute, fmt.Errorf("parse %s: %w", absolute, err)
-	}
-	return file, absolute, nil
-}
-
-func configRole(configFile string) (string, error) {
-	file, _, err := loadConfigFile(configFile)
-	if err != nil {
-		return "", err
-	}
-	if file.Role != "client" && file.Role != "server" {
-		return "", fmt.Errorf("role must be client or server")
-	}
-	return file.Role, nil
-}
-
 func LoadApp(projectRoot, configFile string) (*App, error) {
 	root, err := filepath.Abs(projectRoot)
 	if err != nil {

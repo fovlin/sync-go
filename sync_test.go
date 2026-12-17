@@ -20,39 +20,34 @@ func TestDaemonArgs(t *testing.T) {
 }
 
 func TestLockAndRunning(t *testing.T) {
-	clientPath, clientPort, err := lockFor("client")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	path, port, err := workspaceLock()
 	if err != nil {
 		t.Fatal(err)
 	}
-	serverPath, serverPort, err := lockFor("server")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if clientPath == serverPath || clientPort == serverPort {
-		t.Fatal("client and server must use different locks")
-	}
-	if filepath.Base(clientPath) != "sync-go-c.pid" || filepath.Base(serverPath) != "sync-go-s.pid" {
-		t.Fatalf("unexpected pid files: %s %s", clientPath, serverPath)
+	if filepath.Base(path) != "lock.pid" || port < lockPortBase || port >= lockPortBase+lockPortRange {
+		t.Fatalf("unexpected lock: %s %d", path, port)
 	}
 
-	lock, err := acquire("client")
+	lock, err := acquire()
 	if err != nil {
 		t.Fatal(err)
 	}
-	pid, running, err := isRunning("client")
+	pid, running, err := isRunning()
 	if err != nil || !running || pid != os.Getpid() {
 		t.Fatalf("unexpected lock state: %d %v %v", pid, running, err)
 	}
-	if _, err := acquire("client"); !errors.Is(err, errLocked) {
+	if _, err := acquire(); !errors.Is(err, errLocked) {
 		t.Fatalf("expected errLocked, got %v", err)
 	}
 	if err := lock.release(); err != nil {
 		t.Fatal(err)
 	}
-	if _, running, err := isRunning("client"); err != nil || running {
+	if _, running, err := isRunning(); err != nil || running {
 		t.Fatalf("lock still held: %v %v", running, err)
 	}
-	if _, err := os.Stat(clientPath); !os.IsNotExist(err) {
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("pid file not removed: %v", err)
 	}
 }
@@ -143,10 +138,6 @@ func TestLoadApp(t *testing.T) {
 	if err := os.WriteFile(path, []byte(client), 0644); err != nil {
 		t.Fatal(err)
 	}
-	role, err := configRole(path)
-	if err != nil || role != "client" {
-		t.Fatalf("unexpected role: %q %v", role, err)
-	}
 	app, err := LoadApp(root, "")
 	if err != nil {
 		t.Fatal(err)
@@ -161,10 +152,6 @@ func TestLoadApp(t *testing.T) {
 	server := `{"role":"server","items":[{"name":"c1","dir":"shared","token":"secret"}]}`
 	if err := os.WriteFile(path, []byte(server), 0644); err != nil {
 		t.Fatal(err)
-	}
-	role, err = configRole(path)
-	if err != nil || role != "server" {
-		t.Fatalf("unexpected role: %q %v", role, err)
 	}
 	app, err = LoadApp(root, "")
 	if err != nil {

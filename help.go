@@ -15,7 +15,8 @@ Options:
   -h, --help           Print this help and exit
 
 The config is an object with a process-level role ("client" or "server") and an
-items array. A missing config is created by an interactive wizard.
+items array. A missing config is created by an interactive wizard. The current
+directory is the workspace: lock.pid and logs/ live there.
 Servers listen on 127.0.0.1:7280 and map each client name to its own directory;
 clients connect every interval and download changed files.
 `

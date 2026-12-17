@@ -10,9 +10,30 @@ import (
 )
 
 const (
+	logDir        = "logs"
 	stopPoll      = 50 * time.Millisecond
 	stopPollTries = 50
 )
+
+func openLog() (*os.File, error) {
+	if err := os.MkdirAll(logDir, 0755); err != nil {
+		return nil, err
+	}
+	name := time.Now().Format("2006-01-02")
+	for index := 0; ; index++ {
+		suffix := ""
+		if index > 0 {
+			suffix = fmt.Sprintf("-%d", index)
+		}
+		file, err := os.OpenFile(filepath.Join(logDir, name+suffix+".log"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+		if err == nil {
+			return file, nil
+		}
+		if !os.IsExist(err) {
+			return nil, err
+		}
+	}
+}
 
 func daemonArgs(executable, configFile string, now bool) []string {
 	args := []string{executable, "run", "-c", configFile}
@@ -23,11 +44,7 @@ func daemonArgs(executable, configFile string, now bool) []string {
 }
 
 func daemonize(configFile string, now bool) error {
-	role, err := configRole(configFile)
-	if err != nil {
-		return err
-	}
-	pid, running, err := isRunning(role)
+	pid, running, err := isRunning()
 	if err != nil {
 		return err
 	}
@@ -38,18 +55,11 @@ func daemonize(configFile string, now bool) error {
 		return fmt.Errorf("already running: %d", pid)
 	}
 
-	dir, err := dataDir()
+	output, err := openLog()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return err
-	}
-	logFile, err := os.OpenFile(filepath.Join(dir, "sync-go.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
-	if err != nil {
-		return err
-	}
-	defer logFile.Close()
+	defer output.Close()
 	input, err := os.Open(os.DevNull)
 	if err != nil {
 		return err
@@ -61,7 +71,7 @@ func daemonize(configFile string, now bool) error {
 		return err
 	}
 	process, err := os.StartProcess(executable, daemonArgs(executable, configFile, now), &os.ProcAttr{
-		Files: []*os.File{input, logFile, logFile},
+		Files: []*os.File{input, output, output},
 		Sys:   daemonSys(),
 	})
 	if err != nil {
@@ -71,12 +81,12 @@ func daemonize(configFile string, now bool) error {
 	if err := process.Release(); err != nil {
 		return err
 	}
-	record.Println("started", pid)
+	record.Println("started", pid, "log", output.Name())
 	return nil
 }
 
-func stop(configFile string) error {
-	pid, err := stopProcesses(configFile)
+func stop() error {
+	pid, err := stopProcesses()
 	if err != nil {
 		return err
 	}
@@ -88,17 +98,10 @@ func stop(configFile string) error {
 	return nil
 }
 
-func stopProcesses(configFile string) (int, error) {
-	role, err := configRole(configFile)
-	if err != nil {
+func stopProcesses() (int, error) {
+	pid, running, err := isRunning()
+	if err != nil || !running {
 		return 0, err
-	}
-	pid, running, err := isRunning(role)
-	if err != nil {
-		return 0, err
-	}
-	if !running {
-		return 0, nil
 	}
 	if pid <= 0 {
 		return 0, fmt.Errorf("cannot determine daemon pid")
@@ -106,22 +109,18 @@ func stopProcesses(configFile string) (int, error) {
 	if err := signal(pid); err != nil {
 		return 0, err
 	}
-	if err := removePid(role); err != nil {
+	if err := removePid(); err != nil {
 		return 0, err
 	}
 	return pid, nil
 }
 
 func reload(configFile string, now bool) error {
-	role, err := configRole(configFile)
-	if err != nil {
-		return err
-	}
-	if _, err := stopProcesses(configFile); err != nil {
+	if _, err := stopProcesses(); err != nil {
 		return err
 	}
 	for index := 0; index < stopPollTries; index++ {
-		_, running, err := isRunning(role)
+		_, running, err := isRunning()
 		if err != nil {
 			return err
 		}

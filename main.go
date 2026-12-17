@@ -32,7 +32,7 @@ func main() {
 
 	switch command {
 	case "stop":
-		if err := stop(configFile); err != nil {
+		if err := stop(); err != nil {
 			record.Error(err)
 		}
 		return
@@ -50,11 +50,7 @@ func main() {
 		return
 	}
 
-	role, err := configRole(configFile)
-	if err != nil {
-		record.Error(err)
-	}
-	lock, err := acquire(role)
+	lock, err := acquire()
 	if err != nil {
 		record.Error(err)
 	}
