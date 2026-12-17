@@ -51,8 +51,8 @@ Both sides keep their own index of `path -> mtime` and never exchange it:
 - server: `$XDG_DATA_HOME/sync-go/index/<name>.json` (one file per client)
 - client: `$XDG_DATA_HOME/sync-go/index.json`
 
-On Linux the base directory is `~/.local/share/sync-go`; on macOS and Windows the
-corresponding application data directory is used.
+The base directory is `~/.local/share/sync-go` on every platform, resolved with
+`os.UserHomeDir()`.
 
 Each round the client connects, both sides compare their own files with their own
 index and exchange only the changed paths and their SHA-256 hashes. Equal hashes
