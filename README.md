@@ -57,11 +57,15 @@ Client config (`config/sync.json`):
 }
 ```
 
-Server config (`config/server.json`):
+Server config (`config/server.json`): `addr` and `port` are process-level and
+decide where the single listener binds; the client items keep their own `addr`
+and `port` for connecting.
 
 ```json
 {
   "role": "server",
+  "addr": "0.0.0.0",
+  "port": 12080,
   "items": [
     {
       "name": "laptop",
@@ -72,6 +76,8 @@ Server config (`config/server.json`):
   ]
 }
 ```
+
+Defaults are `127.0.0.1:7280` when omitted.
 
 Client item fields:
 

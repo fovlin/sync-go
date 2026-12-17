@@ -38,6 +38,18 @@ func ask(reader *bufio.Reader, prompt, fallback string) (string, error) {
 	return fallback, nil
 }
 
+func askPort(reader *bufio.Reader, prompt, fallback string) (int, error) {
+	text, err := ask(reader, prompt, fallback)
+	if err != nil {
+		return 0, err
+	}
+	port, err := strconv.Atoi(text)
+	if err != nil || port < 1 || port > 65535 {
+		return 0, fmt.Errorf("invalid port")
+	}
+	return port, nil
+}
+
 func required(reader *bufio.Reader, prompt string) (string, error) {
 	for {
 		value, err := ask(reader, prompt, "")
@@ -52,6 +64,8 @@ func required(reader *bufio.Reader, prompt string) (string, error) {
 
 type wizardFile struct {
 	Role  string `json:"role"`
+	Addr  string `json:"addr,omitempty"`
+	Port  int    `json:"port,omitempty"`
 	Items []any  `json:"items"`
 }
 
@@ -75,11 +89,22 @@ func runWizard(path string) error {
 		return fmt.Errorf("invalid item count")
 	}
 
+	file := wizardFile{Role: role, Items: []any{}}
+	if role == "server" {
+		file.Addr, err = ask(reader, "listen address [0.0.0.0]: ", "0.0.0.0")
+		if err != nil {
+			return err
+		}
+		file.Port, err = askPort(reader, "listen port [7280]: ", "7280")
+		if err != nil {
+			return err
+		}
+	}
+
 	root, err := os.Getwd()
 	if err != nil {
 		return err
 	}
-	file := wizardFile{Role: role, Items: []any{}}
 	for index := 0; index < count; index++ {
 		fmt.Printf("item %d/%d\n", index+1, count)
 		name, err := required(reader, "name: ")
@@ -94,15 +119,10 @@ func runWizard(path string) error {
 			if err != nil {
 				return err
 			}
-			portText, err := ask(reader, "server port [7280]: ", "7280")
+			config.Port, err = askPort(reader, "server port [7280]: ", "7280")
 			if err != nil {
 				return err
 			}
-			port, err := strconv.Atoi(portText)
-			if err != nil {
-				return fmt.Errorf("invalid port: %w", err)
-			}
-			config.Port = port
 			config.Dir, err = ask(reader, "local dir [data]: ", defaultDir)
 			if err != nil {
 				return err

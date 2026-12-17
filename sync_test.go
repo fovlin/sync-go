@@ -149,7 +149,7 @@ func TestLoadApp(t *testing.T) {
 		t.Fatalf("unexpected dir: %s", app.Clients[0].Dir)
 	}
 
-	server := `{"role":"server","items":[{"name":"c1","dir":"shared","token":"secret"}]}`
+	server := `{"role":"server","addr":"0.0.0.0","port":12080,"items":[{"name":"c1","dir":"shared","token":"secret"}]}`
 	if err := os.WriteFile(path, []byte(server), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,8 @@ func TestLoadApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if app.Role != "server" || len(app.Clients) != 0 || len(app.Servers) != 1 || app.Servers[0].Dir != filepath.Join(root, "shared") {
+	if app.Role != "server" || app.Addr != "0.0.0.0" || app.Port != 12080 ||
+		len(app.Clients) != 0 || len(app.Servers) != 1 || app.Servers[0].Dir != filepath.Join(root, "shared") {
 		t.Fatalf("unexpected server app: %+v", app)
 	}
 }

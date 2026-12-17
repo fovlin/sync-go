@@ -23,8 +23,8 @@ func findEntry(entries ServerConfig, name string) (ServerEntry, error) {
 	return ServerEntry{}, fmt.Errorf("unknown client: %s", name)
 }
 
-func runServer(entries ServerConfig) error {
-	address := net.JoinHostPort(defaultAddr, strconv.Itoa(defaultPort))
+func runServer(app *App) error {
+	address := net.JoinHostPort(app.Addr, strconv.Itoa(app.Port))
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return err
@@ -44,7 +44,7 @@ func runServer(entries ServerConfig) error {
 				record.Warn(err)
 				return
 			}
-			entry, err := findEntry(entries, name)
+			entry, err := findEntry(app.Servers, name)
 			if err != nil {
 				record.Warn("client", name, err)
 				return

@@ -9,6 +9,8 @@ import (
 
 type App struct {
 	Role    string
+	Addr    string
+	Port    int
 	Clients []Config
 	Servers ServerConfig
 }
@@ -54,6 +56,17 @@ func LoadApp(projectRoot, configFile string) (*App, error) {
 	}
 
 	app := &App{Role: file.Role}
+	if file.Role == "server" {
+		app.Addr = firstNonEmpty(file.Addr, defaultAddr)
+		app.Port = file.Port
+		if app.Port == 0 {
+			app.Port = defaultPort
+		}
+		if app.Port < 1 || app.Port > 65535 {
+			return nil, fmt.Errorf("%s: port must be between 1 and 65535", absolute)
+		}
+	}
+
 	for index, raw := range file.Items {
 		if file.Role == "client" {
 			config := defaults()

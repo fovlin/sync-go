@@ -1,15 +1,13 @@
 {
-  "role": "client",
+  "role": "server",
   "items": [
     {
-      "name": "test",
-      "addr": "127.0.0.1",
-      "port": 7280,
-      "dir": "/path/to/dir",
-      "token": "change-me",
-      "interval": "30m",
-      "ignore": [],
-      "delete": false
+      "name": "a",
+      "dir": "/home/fovlin/Projects/sync-go/a",
+      "token": "a",
+      "ignore": [
+        "a"
+      ]
     }
   ]
 }

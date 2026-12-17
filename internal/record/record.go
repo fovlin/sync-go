@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 func build(values ...any) string {
@@ -15,7 +16,7 @@ func build(values ...any) string {
 }
 
 func log(level string, values ...any) {
-	fmt.Fprintf(os.Stdout, "[%s]: %s\n", level, build(values...))
+	fmt.Fprintf(os.Stdout, "[%s] %s: %s\n", time.Now().Format(time.DateTime), level, build(values...))
 }
 
 func Print(values ...any) {
@@ -35,6 +36,6 @@ func Warn(values ...any) {
 }
 
 func Error(values ...any) {
-	fmt.Fprintf(os.Stderr, "[ERROR]: %s\n", build(values...))
+	fmt.Fprintf(os.Stderr, "[%s] ERROR: %s\n", time.Now().Format(time.DateTime), build(values...))
 	os.Exit(1)
 }

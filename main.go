@@ -61,7 +61,7 @@ func main() {
 		record.Error(err)
 	}
 	if app.Role == "server" {
-		if err := runServer(app.Servers); err != nil {
+		if err := runServer(app); err != nil {
 			record.Error(err)
 		}
 		return

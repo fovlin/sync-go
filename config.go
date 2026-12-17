@@ -39,6 +39,8 @@ type ServerConfig []ServerEntry
 
 type ConfigFile struct {
 	Role  string            `json:"role"`
+	Addr  string            `json:"addr,omitempty"`
+	Port  int               `json:"port,omitempty"`
 	Items []json.RawMessage `json:"items"`
 }
 
