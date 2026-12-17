@@ -1,0 +1,8 @@
+[
+  {
+    "name": "my-pc",
+    "dir": "data/my-pc",
+    "token": "change-me",
+    "ignore": ["*.tmp", "logs/**"]
+  }
+]

@@ -1,5 +1,4 @@
 {
-  "role": "client",
   "name": "my-pc",
   "addr": "127.0.0.1",
   "port": 7280,

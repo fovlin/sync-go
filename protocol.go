@@ -1,26 +1,29 @@
 package main
 
+type fileInfo struct {
+	Path  string `json:"path"`
+	Mtime int64  `json:"mtime"`
+	Size  int64  `json:"size"`
+}
+
 type hashItem struct {
 	Path string `json:"path"`
 	Hash string `json:"hash"`
-	Size int64  `json:"size"`
 }
 
 type msg struct {
-	Type    string     `json:"type"`
-	Name    string     `json:"name,omitempty"`
-	Path    string     `json:"path,omitempty"`
-	Paths   []string   `json:"paths,omitempty"`
-	Deletes []string   `json:"deletes,omitempty"`
-	Items   []hashItem `json:"items,omitempty"`
-	Size    int64      `json:"size,omitempty"`
+	Type  string     `json:"type"`
+	Files []fileInfo `json:"files,omitempty"`
+	Items []hashItem `json:"items,omitempty"`
+	Paths []string   `json:"paths,omitempty"`
+	Path  string     `json:"path,omitempty"`
+	Size  int64      `json:"size,omitempty"`
 }
 
 const (
-	msgHello  = "hello"
-	msgProbe  = "probe"
-	msgHashes = "hashes"
-	msgFile   = "file"
-	msgDelete = "delete"
-	msgDone   = "done"
+	msgManifest = "manifest"
+	msgHashes   = "hashes"
+	msgRequest  = "request"
+	msgFile     = "file"
+	msgDone     = "done"
 )

@@ -14,7 +14,7 @@ import (
 )
 
 func runClient(app *App, now bool) error {
-	interval, err := app.duration()
+	interval, err := app.Config.duration()
 	if err != nil {
 		return err
 	}
@@ -34,76 +34,81 @@ func runClient(app *App, now bool) error {
 }
 
 func syncOnce(app *App) error {
-	address := net.JoinHostPort(app.Addr, strconv.Itoa(app.Port))
-	channel, err := tunnel.Dial(address, app.Token)
+	address := net.JoinHostPort(app.Config.Addr, strconv.Itoa(app.Config.Port))
+	conn, err := net.Dial("tcp", address)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if err := tunnel.SendHello(conn, app.Config.Name); err != nil {
+		return err
+	}
+	channel, err := tunnel.Wrap(conn, app.Config.Token)
 	if err != nil {
 		return err
 	}
 	defer channel.Close()
 
-	if err := channel.WriteJSON(msg{Type: msgHello, Name: app.Name}); err != nil {
+	var manifest msg
+	if err := channel.ReadJSON(&manifest); err != nil {
 		return err
 	}
-	var probe msg
-	if err := channel.ReadJSON(&probe); err != nil {
-		return err
+	if manifest.Type != msgManifest {
+		return fmt.Errorf("expected manifest")
 	}
-	if probe.Type != msgProbe {
-		return fmt.Errorf("expected probe from server")
+	serverFiles := map[string]fileInfo{}
+	for _, file := range manifest.Files {
+		serverFiles[file.Path] = file
 	}
 
-	indexPath, err := clientIndexPath()
-	if err != nil {
-		return err
-	}
-	index, err := loadIndex(indexPath)
-	if err != nil {
-		return err
-	}
-	files, err := scan(app.Dir, app.Ignore)
+	local, err := scan(app.Dir, app.Config.Ignore)
 	if err != nil {
 		return err
 	}
 
-	pending := map[string]bool{}
-	for _, path := range probe.Paths {
-		pending[path] = true
-	}
-	for path, info := range files {
-		if index[path] != info.ModTime().UnixNano() {
-			pending[path] = true
+	pending := []string{}
+	for path, remote := range serverFiles {
+		current, ok := local[path]
+		if !ok || current.Size() != remote.Size || current.ModTime().Unix() != remote.Mtime {
+			pending = append(pending, path)
 		}
 	}
-	for path := range index {
-		if _, ok := files[path]; !ok {
-			pending[path] = true
-		}
-	}
+	sort.Strings(pending)
 
-	paths := make([]string, 0, len(pending))
-	for path := range pending {
-		paths = append(paths, path)
-	}
-	sort.Strings(paths)
-
-	items := make([]hashItem, 0, len(paths))
-	for _, path := range paths {
-		full := filepath.Join(app.Dir, filepath.FromSlash(path))
-		info, err := os.Stat(full)
-		if err != nil {
-			if os.IsNotExist(err) {
-				items = append(items, hashItem{Path: path})
-				continue
+	items := make([]hashItem, 0, len(pending))
+	for _, path := range pending {
+		hash := ""
+		if _, ok := local[path]; ok {
+			hash, err = hashFile(filepath.Join(app.Dir, filepath.FromSlash(path)))
+			if err != nil {
+				return err
 			}
-			return err
 		}
-		hash, err := hashFile(full)
-		if err != nil {
-			return err
-		}
-		items = append(items, hashItem{Path: path, Hash: hash, Size: info.Size()})
+		items = append(items, hashItem{Path: path, Hash: hash})
 	}
 	if err := channel.WriteJSON(msg{Type: msgHashes, Items: items}); err != nil {
+		return err
+	}
+
+	var response msg
+	if err := channel.ReadJSON(&response); err != nil {
+		return err
+	}
+	if response.Type != msgHashes {
+		return fmt.Errorf("expected hashes")
+	}
+	serverHashes := map[string]string{}
+	for _, item := range response.Items {
+		serverHashes[item.Path] = item.Hash
+	}
+
+	requests := []string{}
+	for _, item := range items {
+		if serverHashes[item.Path] != item.Hash {
+			requests = append(requests, item.Path)
+		}
+	}
+	if err := channel.WriteJSON(msg{Type: msgRequest, Paths: requests}); err != nil {
 		return err
 	}
 
@@ -114,41 +119,26 @@ func syncOnce(app *App) error {
 		}
 		switch message.Type {
 		case msgFile:
-			if err := receiveFile(app, channel, message.Path, message.Size); err != nil {
-				return err
+			remote, ok := serverFiles[message.Path]
+			if !ok {
+				return fmt.Errorf("unexpected file: %s", message.Path)
 			}
-			full := filepath.Join(app.Dir, filepath.FromSlash(message.Path))
-			info, err := os.Stat(full)
-			if err != nil {
+			if err := receiveFile(app, channel, message.Path, message.Size, remote.Mtime); err != nil {
 				return err
-			}
-			index[message.Path] = info.ModTime().UnixNano()
-
-		case msgDelete:
-			if app.Delete {
-				for _, path := range message.Paths {
-					full := filepath.Join(app.Dir, filepath.FromSlash(path))
-					if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
-						return err
-					}
-					delete(index, path)
-				}
 			}
 
 		case msgDone:
-			for _, item := range items {
-				full := filepath.Join(app.Dir, filepath.FromSlash(item.Path))
-				info, err := os.Stat(full)
-				if err != nil {
-					if os.IsNotExist(err) {
-						delete(index, item.Path)
-						continue
+			if app.Config.Delete {
+				for path := range local {
+					if _, ok := serverFiles[path]; !ok {
+						full := filepath.Join(app.Dir, filepath.FromSlash(path))
+						if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
+							return err
+						}
 					}
-					return err
 				}
-				index[item.Path] = info.ModTime().UnixNano()
 			}
-			return saveIndex(indexPath, index)
+			return nil
 
 		default:
 			return fmt.Errorf("unexpected message: %s", message.Type)
@@ -156,7 +146,7 @@ func syncOnce(app *App) error {
 	}
 }
 
-func receiveFile(app *App, channel *tunnel.Conn, path string, size int64) error {
+func receiveFile(app *App, channel *tunnel.Conn, path string, size int64, mtime int64) error {
 	full := filepath.Join(app.Dir, filepath.FromSlash(path))
 	if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
 		return err
@@ -193,5 +183,9 @@ func receiveFile(app *App, channel *tunnel.Conn, path string, size int64) error 
 		os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, full)
+	if err := os.Rename(tmp, full); err != nil {
+		return err
+	}
+	stamp := time.Unix(mtime, 0)
+	return os.Chtimes(full, stamp, stamp)
 }

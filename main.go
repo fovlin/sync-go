@@ -28,10 +28,9 @@ func main() {
 		record.Error(err)
 	}
 
-	switch app.Role {
-	case "server":
+	if app.IsServer {
 		err = runServer(app)
-	case "client":
+	} else {
 		err = runClient(app, nowFlag)
 	}
 

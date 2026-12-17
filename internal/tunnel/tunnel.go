@@ -21,6 +21,44 @@ type Conn struct {
 	kind byte
 }
 
+func SendHello(conn net.Conn, name string) error {
+	data, err := json.Marshal(struct {
+		Name string `json:"name"`
+	}{Name: name})
+	if err != nil {
+		return err
+	}
+	var header [4]byte
+	binary.BigEndian.PutUint32(header[:], uint32(len(data)))
+	if _, err := conn.Write(header[:]); err != nil {
+		return err
+	}
+	_, err = conn.Write(data)
+	return err
+}
+
+func ReceiveHello(conn net.Conn) (string, error) {
+	var header [4]byte
+	if _, err := io.ReadFull(conn, header[:]); err != nil {
+		return "", err
+	}
+	size := binary.BigEndian.Uint32(header[:])
+	if size == 0 || size > 4096 {
+		return "", fmt.Errorf("invalid hello size: %d", size)
+	}
+	data := make([]byte, size)
+	if _, err := io.ReadFull(conn, data); err != nil {
+		return "", err
+	}
+	var hello struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(data, &hello); err != nil {
+		return "", err
+	}
+	return hello.Name, nil
+}
+
 func Wrap(conn net.Conn, token string) (*Conn, error) {
 	block, err := aes.NewCipher(key(token))
 	if err != nil {

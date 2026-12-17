@@ -11,6 +11,7 @@ Options:
   -v, --version        Print the version and exit
   -h, --help           Print this help and exit
 
-The role comes from the "role" field in the configuration: "server" listens
-for clients, "client" connects on every interval and downloads changed files.
+A JSON array config runs the server; a JSON object config runs the client. The
+server listens on 127.0.0.1:7280 and maps each client name to its own directory.
+The client connects every interval and downloads changed files.
 `

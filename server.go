@@ -6,8 +6,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sort"
-	"strconv"
 
 	"acovia.net/sync-go/internal/record"
 	"acovia.net/sync-go/internal/tunnel"
@@ -16,8 +14,7 @@ import (
 const chunkSize = 16 * 1024
 
 func runServer(app *App) error {
-	address := net.JoinHostPort(app.Addr, strconv.Itoa(app.Port))
-	listener, err := net.Listen("tcp", address)
+	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		return err
 	}
@@ -30,101 +27,88 @@ func runServer(app *App) error {
 			return err
 		}
 		go func() {
-			channel, err := tunnel.Wrap(conn, app.Token)
+			defer conn.Close()
+			name, err := tunnel.ReceiveHello(conn)
 			if err != nil {
-				conn.Close()
 				record.Warn(err)
 				return
 			}
-			defer channel.Close()
-			if err := serve(app, channel); err != nil {
+			entry, err := app.serverEntry(name)
+			if err != nil {
+				record.Warn(err)
+				return
+			}
+			channel, err := tunnel.Wrap(conn, entry.Token)
+			if err != nil {
+				record.Warn(err)
+				return
+			}
+			if err := serve(entry, channel); err != nil {
 				record.Warn(err)
 			}
 		}()
 	}
 }
 
-func serve(app *App, channel *tunnel.Conn) error {
-	var hello msg
-	if err := channel.ReadJSON(&hello); err != nil {
-		return err
-	}
-	if hello.Type != msgHello || !safeName(hello.Name) {
-		return fmt.Errorf("invalid hello from client")
-	}
-
-	indexPath, err := serverIndexPath(hello.Name)
-	if err != nil {
-		return err
-	}
-	index, err := loadIndex(indexPath)
-	if err != nil {
-		return err
-	}
-	files, err := scan(app.Dir, app.Ignore)
+func serve(entry ServerEntry, channel *tunnel.Conn) error {
+	files, err := scan(entry.Dir, entry.Ignore)
 	if err != nil {
 		return err
 	}
 
-	suspects := []string{}
+	manifest := make([]fileInfo, 0, len(files))
 	for _, path := range sortedFiles(files) {
-		if index[path] != files[path].ModTime().UnixNano() {
-			suspects = append(suspects, path)
-		}
+		info := files[path]
+		manifest = append(manifest, fileInfo{
+			Path:  path,
+			Mtime: info.ModTime().Unix(),
+			Size:  info.Size(),
+		})
 	}
-	deletes := []string{}
-	for path := range index {
-		if _, ok := files[path]; !ok {
-			deletes = append(deletes, path)
-		}
-	}
-	sort.Strings(deletes)
-	if !app.Delete {
-		deletes = nil
-	}
-
-	if err := channel.WriteJSON(msg{Type: msgProbe, Paths: suspects, Deletes: deletes}); err != nil {
+	if err := channel.WriteJSON(msg{Type: msgManifest, Files: manifest}); err != nil {
 		return err
 	}
 
-	var response msg
-	if err := channel.ReadJSON(&response); err != nil {
+	var hashes msg
+	if err := channel.ReadJSON(&hashes); err != nil {
 		return err
 	}
-	if response.Type != msgHashes {
-		return fmt.Errorf("expected hashes from client")
+	if hashes.Type != msgHashes {
+		return fmt.Errorf("expected hashes")
+	}
+	items := make([]hashItem, 0, len(hashes.Items))
+	for _, item := range hashes.Items {
+		hash := ""
+		if _, ok := files[item.Path]; ok {
+			hash, err = hashFile(filepath.Join(entry.Dir, filepath.FromSlash(item.Path)))
+			if err != nil {
+				return err
+			}
+		}
+		items = append(items, hashItem{Path: item.Path, Hash: hash})
+	}
+	if err := channel.WriteJSON(msg{Type: msgHashes, Items: items}); err != nil {
+		return err
 	}
 
-	transfers := []hashItem{}
-	for _, item := range response.Items {
-		info, ok := files[item.Path]
+	var request msg
+	if err := channel.ReadJSON(&request); err != nil {
+		return err
+	}
+	if request.Type != msgRequest {
+		return fmt.Errorf("expected request")
+	}
+	for _, path := range request.Paths {
+		info, ok := files[path]
 		if !ok {
 			continue
 		}
-		index[item.Path] = info.ModTime().UnixNano()
-
-		full := filepath.Join(app.Dir, filepath.FromSlash(item.Path))
-		hash, err := hashFile(full)
-		if err != nil {
-			return err
-		}
-		if hash != item.Hash {
-			transfers = append(transfers, item)
-		}
-	}
-
-	for _, item := range transfers {
-		full := filepath.Join(app.Dir, filepath.FromSlash(item.Path))
+		full := filepath.Join(entry.Dir, filepath.FromSlash(path))
 		file, err := os.Open(full)
 		if err != nil {
 			return err
 		}
-		info, err := file.Stat()
-		if err != nil {
-			file.Close()
-			return err
-		}
-		err = channel.WriteJSON(msg{Type: msgFile, Path: item.Path, Size: info.Size()})
+		err = channel.WriteJSON(msg{Type: msgFile, Path: path, Size: info.Size()})
 		if err != nil {
 			file.Close()
 			return err
@@ -150,19 +134,9 @@ func serve(app *App, channel *tunnel.Conn) error {
 		file.Close()
 	}
 
-	if len(deletes) > 0 {
-		if err := channel.WriteJSON(msg{Type: msgDelete, Paths: deletes}); err != nil {
-			return err
-		}
-	}
-
 	if err := channel.WriteJSON(msg{Type: msgDone}); err != nil {
 		return err
 	}
-	if err := saveIndex(indexPath, index); err != nil {
-		return err
-	}
-
-	record.Info("synced", hello.Name, "files:", len(transfers))
+	record.Info(entry.Name, "files:", len(request.Paths))
 	return nil
 }

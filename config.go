@@ -1,9 +1,7 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,10 +14,19 @@ const (
 	defaultPort       = 7280
 	defaultDir        = "data"
 	defaultInterval   = "30m"
+	listenAddr        = "127.0.0.1:7280"
 )
 
+type ServerEntry struct {
+	Name   string   `json:"name"`
+	Dir    string   `json:"dir"`
+	Token  string   `json:"token"`
+	Ignore []string `json:"ignore"`
+}
+
+type ServerConfig []ServerEntry
+
 type Config struct {
-	Role     string   `json:"role"`
 	Name     string   `json:"name"`
 	Addr     string   `json:"addr"`
 	Port     int      `json:"port"`
@@ -32,7 +39,6 @@ type Config struct {
 
 func defaults() Config {
 	return Config{
-		Role:     "client",
 		Addr:     defaultAddr,
 		Port:     defaultPort,
 		Dir:      defaultDir,
@@ -41,48 +47,12 @@ func defaults() Config {
 	}
 }
 
-func loadConfig(projectRoot, configFile string) (Config, string, error) {
-	if configFile == "" {
-		configFile = defaultConfigFile
-	}
-
-	path := configFile
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(projectRoot, path)
-	}
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return Config{}, "", fmt.Errorf("config path: %w", err)
-	}
-
-	data, err := os.ReadFile(absolute)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return Config{}, absolute, fmt.Errorf("no %s: create it to get started", filepath.Base(absolute))
-		}
-		return Config{}, absolute, fmt.Errorf("read config: %w", err)
-	}
-
-	config := defaults()
-	if err := json.Unmarshal(data, &config); err != nil {
-		return Config{}, absolute, fmt.Errorf("parse %s: %w", absolute, err)
-	}
-
-	config.applyDefaults()
-	if err := config.validate(); err != nil {
-		return Config{}, absolute, fmt.Errorf("%s: %w", absolute, err)
-	}
-
-	return config, absolute, nil
-}
-
 func (config *Config) applyDefaults() {
-	config.Role = firstNonEmpty(config.Role, "client")
 	config.Addr = firstNonEmpty(config.Addr, defaultAddr)
 	config.Dir = firstNonEmpty(config.Dir, defaultDir)
 	config.Interval = firstNonEmpty(config.Interval, defaultInterval)
-	config.Token = strings.TrimSpace(config.Token)
 	config.Name = strings.TrimSpace(config.Name)
+	config.Token = strings.TrimSpace(config.Token)
 	if config.Port == 0 {
 		config.Port = defaultPort
 	}
@@ -92,20 +62,17 @@ func (config *Config) applyDefaults() {
 }
 
 func (config Config) validate() error {
-	if config.Role != "server" && config.Role != "client" {
-		return fmt.Errorf("role must be server or client")
+	if config.Name == "" {
+		return fmt.Errorf("name is required")
 	}
-	if config.Port < 1 || config.Port > 65535 {
-		return fmt.Errorf("port must be between 1 and 65535")
+	if !safeName(config.Name) {
+		return fmt.Errorf("name contains unsupported characters")
 	}
 	if config.Token == "" {
 		return fmt.Errorf("token is required")
 	}
-	if config.Role == "client" && config.Name == "" {
-		return fmt.Errorf("name is required for client")
-	}
-	if config.Name != "" && !safeName(config.Name) {
-		return fmt.Errorf("name contains unsupported characters")
+	if config.Port < 1 || config.Port > 65535 {
+		return fmt.Errorf("port must be between 1 and 65535")
 	}
 	if _, err := config.duration(); err != nil {
 		return fmt.Errorf("interval: %w", err)
@@ -124,6 +91,36 @@ func (config Config) duration() (time.Duration, error) {
 	return value, nil
 }
 
+func prepareServerConfig(servers *ServerConfig, root string) error {
+	seen := map[string]bool{}
+	for index := range *servers {
+		entry := &(*servers)[index]
+		entry.Name = strings.TrimSpace(entry.Name)
+		entry.Dir = strings.TrimSpace(entry.Dir)
+		entry.Token = strings.TrimSpace(entry.Token)
+		if !safeName(entry.Name) {
+			return fmt.Errorf("entry %d: invalid name", index)
+		}
+		if seen[entry.Name] {
+			return fmt.Errorf("duplicate name: %s", entry.Name)
+		}
+		seen[entry.Name] = true
+		if entry.Dir == "" {
+			return fmt.Errorf("%s: dir is required", entry.Name)
+		}
+		if entry.Token == "" {
+			return fmt.Errorf("%s: token is required", entry.Name)
+		}
+		if !filepath.IsAbs(entry.Dir) {
+			entry.Dir = filepath.Join(root, entry.Dir)
+		}
+		if entry.Ignore == nil {
+			entry.Ignore = []string{}
+		}
+	}
+	return nil
+}
+
 func safeName(name string) bool {
 	if name == "" {
 		return false
@@ -134,14 +131,6 @@ func safeName(name string) bool {
 		}
 	}
 	return true
-}
-
-func dataDir() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".local", "share", "sync-go"), nil
 }
 
 func firstNonEmpty(value, fallback string) string {

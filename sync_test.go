@@ -2,6 +2,8 @@ package main
 
 import (
 	"net"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"acovia.net/sync-go/internal/tunnel"
@@ -24,8 +26,21 @@ func TestIgnored(t *testing.T) {
 	}
 }
 
-func TestTunnelRoundtrip(t *testing.T) {
+func TestHelloAndTunnel(t *testing.T) {
 	left, right := net.Pipe()
+	go func() {
+		if err := tunnel.SendHello(left, "test-client"); err != nil {
+			t.Error(err)
+		}
+	}()
+	name, err := tunnel.ReceiveHello(right)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "test-client" {
+		t.Fatalf("unexpected name: %q", name)
+	}
+
 	a, err := tunnel.Wrap(left, "secret")
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +53,7 @@ func TestTunnelRoundtrip(t *testing.T) {
 	defer b.Close()
 
 	go func() {
-		if err := a.WriteJSON(msg{Type: msgHello, Name: "test"}); err != nil {
+		if err := a.WriteJSON(map[string]string{"type": "hello"}); err != nil {
 			t.Error(err)
 		}
 		if err := a.WriteBinary([]byte("hello tunnel")); err != nil {
@@ -46,12 +61,12 @@ func TestTunnelRoundtrip(t *testing.T) {
 		}
 	}()
 
-	var got msg
+	var got map[string]string
 	if err := b.ReadJSON(&got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Type != msgHello || got.Name != "test" {
-		t.Fatalf("unexpected message: %+v", got)
+	if got["type"] != "hello" {
+		t.Fatalf("unexpected message: %v", got)
 	}
 
 	buffer := make([]byte, 5)
@@ -65,5 +80,38 @@ func TestTunnelRoundtrip(t *testing.T) {
 	}
 	if string(data) != "hello tunnel" {
 		t.Fatalf("unexpected binary: %q", data)
+	}
+}
+
+func TestLoadApp(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "config"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	client := `{"name":"c1","token":"secret","interval":"5m"}`
+	if err := os.WriteFile(filepath.Join(root, "config", "sync.json"), []byte(client), 0644); err != nil {
+		t.Fatal(err)
+	}
+	app, err := LoadApp(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if app.IsServer || app.Config.Name != "c1" || app.Config.Interval != "5m" {
+		t.Fatalf("unexpected client app: %+v", app)
+	}
+	if app.Dir != filepath.Join(root, "data") {
+		t.Fatalf("unexpected dir: %s", app.Dir)
+	}
+
+	servers := `[{"name":"c1","dir":"shared","token":"secret"}]`
+	if err := os.WriteFile(filepath.Join(root, "config", "sync.json"), []byte(servers), 0644); err != nil {
+		t.Fatal(err)
+	}
+	app, err = LoadApp(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !app.IsServer || len(app.Servers) != 1 || app.Servers[0].Dir != filepath.Join(root, "shared") {
+		t.Fatalf("unexpected server app: %+v", app)
 	}
 }

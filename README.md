@@ -1,8 +1,7 @@
 # sync-go
 
 Server-to-client file sync over a self-contained encrypted TCP tunnel. The server
-and the client are the same binary; the `role` field in the config decides which
-one runs.
+and the client are the same binary; the shape of the config decides which one runs.
 
 ## Build
 
@@ -18,15 +17,12 @@ go build -o sync-go .
 sync-go -c config/sync.json [--now]
 ```
 
-The client connects every `interval` and downloads changed files, then closes the
-connection. Without `--now` the first sync waits one full interval. The server
-only listens; it never starts a sync on its own.
+A JSON **array** config starts the server (listening on `127.0.0.1:7280`); a JSON
+**object** config starts the client. The client connects every `interval` and
+downloads changed files, then closes the connection. Without `--now` the first
+sync waits one full interval. The server never starts a sync on its own.
 
-Use one config per machine with the same `token` and `addr`/`port`: set `role` to
-`server` on the machine holding the files, and `role` to `client` with a unique
-`name` on each machine receiving them.
-
-## Configuration
+## Client config
 
 ```
 config/sync.json
@@ -34,36 +30,59 @@ config/sync.json
 
 | Field | Description |
 | --- | --- |
-| `role` | `server` or `client` (default: `client`) |
-| `name` | Client identity; required for `client`, used for the server-side index |
-| `addr` | Server listens here, client connects here (default: `127.0.0.1`) |
-| `port` | TCP port (default: `7280`) |
-| `dir` | Source directory on the server, destination directory on the client (default: `data`) |
-| `token` | Shared secret; the AES key is derived from it (required) |
-| `interval` | Duration string such as `30s`, `5m`, `1h` (default: `30m`; client only) |
+| `name` | Client identity; must match a server entry |
+| `addr` | Server address (default: `127.0.0.1`) |
+| `port` | Server port (default: `7280`) |
+| `dir` | Destination directory (default: `data`) |
+| `token` | Shared secret for this client (required) |
+| `interval` | Duration string such as `30s`, `5m`, `1h` (default: `30m`) |
 | `ignore` | Glob patterns relative to `dir`, e.g. `*.tmp`, `logs/**` |
-| `delete` | Server: send delete commands when its files disappear; client: apply them |
+| `delete` | When true, local files missing from the server are deleted |
+
+## Server config
+
+```
+config/server.json
+```
+
+An array of entries, one per client. `name` selects the source directory; each
+client gets its own root and its own token.
+
+```
+[
+  {
+    "name": "laptop",
+    "dir": "data/laptop",
+    "token": "laptop-secret",
+    "ignore": ["*.tmp", "logs/**"]
+  }
+]
+```
+
+| Field | Description |
+| --- | --- |
+| `name` | Client identity (required, unique) |
+| `dir` | Source directory for this client (required) |
+| `token` | Token for this client (required) |
+| `ignore` | Glob patterns relative to `dir` |
+
+Relative dirs resolve against the directory containing the config file.
 
 ## How sync works
 
-Both sides keep their own index of `path -> mtime` and never exchange it:
+There is no index file. The client sends its name in a short plaintext handshake,
+then the session is encrypted with AES-GCM using a key derived from that client's
+token.
 
-- server: `$XDG_DATA_HOME/sync-go/index/<name>.json` (one file per client)
-- client: `$XDG_DATA_HOME/sync-go/index.json`
+Each round the server sends the current file list (path, mtime, size). The client
+compares it with its own files: a missing file, a size mismatch or an mtime
+mismatch (seconds) is a candidate. Both sides then exchange SHA-256 hashes only
+for those candidates; equal hashes just confirm no transfer, different ones are
+downloaded. After each download the client sets the local mtime to the server's
+value with `os.Chtimes`, so stable files are skipped on the next round.
 
-The base directory is `~/.local/share/sync-go` on every platform, resolved with
-`os.UserHomeDir()`.
-
-Each round the client connects, both sides compare their own files with their own
-index and exchange only the changed paths and their SHA-256 hashes. Equal hashes
-just refresh the indexes; different hashes (or a missing file) transfer the file
-from server to client. Indexes are saved only after a successful round, so a
-failed transfer is retried next time. A file missing from the server is reported
-every round while it stays missing; the client applies the deletion only when its
-own `delete` is enabled, and the server never drops the entry from its index.
-
-All frames are encrypted with AES-GCM using a key derived from `token`; a wrong
-token fails authentication on the first frame.
+A local file absent from the server's list is deleted only when the client's
+`delete` is enabled. Ignore patterns should match on both sides.
 
 ## License
 
