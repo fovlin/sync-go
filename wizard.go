@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,17 +26,28 @@ func ensureConfig(configFile string) error {
 	return runWizard(path)
 }
 
-func ask(reader *bufio.Reader, prompt, fallback string) string {
+func ask(reader *bufio.Reader, prompt, fallback string) (string, error) {
 	fmt.Print(prompt)
 	line, err := reader.ReadString('\n')
-	if err != nil && line == "" {
-		return fallback
+	if err != nil && !(err == io.EOF && line != "") {
+		return "", err
 	}
-	line = strings.TrimSpace(line)
-	if line == "" {
-		return fallback
+	if line = strings.TrimSpace(line); line != "" {
+		return line, nil
 	}
-	return line
+	return fallback, nil
+}
+
+func required(reader *bufio.Reader, prompt string) (string, error) {
+	for {
+		value, err := ask(reader, prompt, "")
+		if err != nil {
+			return "", err
+		}
+		if value != "" {
+			return value, nil
+		}
+	}
 }
 
 type wizardFile struct {
@@ -46,9 +58,21 @@ type wizardFile struct {
 func runWizard(path string) error {
 	record.Println("no config found, creating", path)
 	reader := bufio.NewReader(os.Stdin)
-	role := ask(reader, "role (client/server) [client]: ", "client")
+	role, err := ask(reader, "role (client/server) [client]: ", "client")
+	if err != nil {
+		return err
+	}
 	if role != "client" && role != "server" {
 		return fmt.Errorf("role must be client or server")
+	}
+
+	countText, err := ask(reader, "items [1]: ", "1")
+	if err != nil {
+		return err
+	}
+	count, err := strconv.Atoi(countText)
+	if err != nil || count < 1 {
+		return fmt.Errorf("invalid item count")
 	}
 
 	root, err := os.Getwd()
@@ -56,41 +80,68 @@ func runWizard(path string) error {
 		return err
 	}
 	file := wizardFile{Role: role, Items: []any{}}
-	for {
-		name := ask(reader, "name (blank to finish): ", "")
-		if name == "" {
-			if len(file.Items) == 0 {
-				continue
-			}
-			break
+	for index := 0; index < count; index++ {
+		fmt.Printf("item %d/%d\n", index+1, count)
+		name, err := required(reader, "name: ")
+		if err != nil {
+			return err
 		}
 
 		if role == "client" {
 			config := defaults()
 			config.Name = name
-			config.Addr = ask(reader, "server address ["+defaultAddr+"]: ", defaultAddr)
-			port, err := strconv.Atoi(ask(reader, "server port [7280]: ", "7280"))
+			config.Addr, err = ask(reader, "server address ["+defaultAddr+"]: ", defaultAddr)
+			if err != nil {
+				return err
+			}
+			portText, err := ask(reader, "server port [7280]: ", "7280")
+			if err != nil {
+				return err
+			}
+			port, err := strconv.Atoi(portText)
 			if err != nil {
 				return fmt.Errorf("invalid port: %w", err)
 			}
 			config.Port = port
-			config.Dir = ask(reader, "local dir [data]: ", defaultDir)
-			config.Token = ask(reader, "token: ", "")
-			config.Interval = ask(reader, "interval [30m]: ", defaultInterval)
-			config.Ignore = splitList(ask(reader, "ignore patterns (comma separated): ", ""))
-			config.Delete = strings.EqualFold(ask(reader, "delete extra files (y/N): ", "N"), "y")
+			config.Dir, err = ask(reader, "local dir [data]: ", defaultDir)
+			if err != nil {
+				return err
+			}
+			config.Token, err = required(reader, "token: ")
+			if err != nil {
+				return err
+			}
+			config.Interval, err = ask(reader, "interval [30m]: ", defaultInterval)
+			if err != nil {
+				return err
+			}
+			config.Ignore, err = askList(reader, "ignore patterns (comma separated): ")
+			if err != nil {
+				return err
+			}
+			config.Delete, err = askBool(reader, "delete extra files (y/N): ")
+			if err != nil {
+				return err
+			}
 			if err := config.validate(); err != nil {
 				return err
 			}
 			config.Dir = resolveDir(root, config.Dir)
 			file.Items = append(file.Items, config)
 		} else {
-			entry := ServerEntry{
-				Name:   name,
-				Dir:    ask(reader, "source dir [data]: ", defaultDir),
-				Token:  ask(reader, "token: ", ""),
-				Ignore: splitList(ask(reader, "ignore patterns (comma separated): ", "")),
+			dir, err := ask(reader, "source dir [data]: ", defaultDir)
+			if err != nil {
+				return err
 			}
+			token, err := required(reader, "token: ")
+			if err != nil {
+				return err
+			}
+			ignore, err := askList(reader, "ignore patterns (comma separated): ")
+			if err != nil {
+				return err
+			}
+			entry := ServerEntry{Name: name, Dir: dir, Token: token, Ignore: ignore}
 			servers := ServerConfig{entry}
 			if err := prepareServerConfig(&servers, root); err != nil {
 				return err
@@ -111,6 +162,22 @@ func runWizard(path string) error {
 	}
 	record.Println("wrote", path)
 	return nil
+}
+
+func askList(reader *bufio.Reader, prompt string) ([]string, error) {
+	value, err := ask(reader, prompt, "")
+	if err != nil {
+		return nil, err
+	}
+	return splitList(value), nil
+}
+
+func askBool(reader *bufio.Reader, prompt string) (bool, error) {
+	value, err := ask(reader, prompt, "N")
+	if err != nil {
+		return false, err
+	}
+	return strings.EqualFold(value, "y"), nil
 }
 
 func splitList(value string) []string {

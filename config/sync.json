@@ -2,13 +2,13 @@
   "role": "client",
   "items": [
     {
-      "name": "my-pc",
+      "name": "test",
       "addr": "127.0.0.1",
       "port": 7280,
-      "dir": "data",
+      "dir": "/path/to/dir",
       "token": "change-me",
       "interval": "30m",
-      "ignore": ["*.tmp", "logs/**"],
+      "ignore": [],
       "delete": false
     }
   ]
