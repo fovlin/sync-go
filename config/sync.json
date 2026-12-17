@@ -1,10 +1,15 @@
 {
-  "name": "my-pc",
-  "addr": "127.0.0.1",
-  "port": 7280,
-  "dir": "data",
-  "token": "change-me",
-  "interval": "30m",
-  "ignore": ["*.tmp", "logs/**"],
-  "delete": false
+  "role": "client",
+  "items": [
+    {
+      "name": "my-pc",
+      "addr": "127.0.0.1",
+      "port": 7280,
+      "dir": "data",
+      "token": "change-me",
+      "interval": "30m",
+      "ignore": ["*.tmp", "logs/**"],
+      "delete": false
+    }
+  ]
 }

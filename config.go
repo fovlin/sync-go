@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -14,17 +15,7 @@ const (
 	defaultPort       = 7280
 	defaultDir        = "data"
 	defaultInterval   = "30m"
-	listenAddr        = "127.0.0.1:7280"
 )
-
-type ServerEntry struct {
-	Name   string   `json:"name"`
-	Dir    string   `json:"dir"`
-	Token  string   `json:"token"`
-	Ignore []string `json:"ignore"`
-}
-
-type ServerConfig []ServerEntry
 
 type Config struct {
 	Name     string   `json:"name"`
@@ -35,6 +26,20 @@ type Config struct {
 	Interval string   `json:"interval"`
 	Ignore   []string `json:"ignore"`
 	Delete   bool     `json:"delete"`
+}
+
+type ServerEntry struct {
+	Name   string   `json:"name"`
+	Dir    string   `json:"dir"`
+	Token  string   `json:"token"`
+	Ignore []string `json:"ignore"`
+}
+
+type ServerConfig []ServerEntry
+
+type ConfigFile struct {
+	Role  string            `json:"role"`
+	Items []json.RawMessage `json:"items"`
 }
 
 func defaults() Config {

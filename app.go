@@ -8,13 +8,47 @@ import (
 )
 
 type App struct {
-	Root       string
-	ConfigPath string
-	IsServer   bool
-
-	Config  Config
+	Role    string
+	Clients []Config
 	Servers ServerConfig
-	Dir     string
+}
+
+func resolveConfigPath(projectRoot, configFile string) (string, error) {
+	if configFile == "" {
+		configFile = defaultConfigFile
+	}
+	path := configFile
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(projectRoot, path)
+	}
+	return filepath.Abs(path)
+}
+
+func loadConfigFile(configFile string) (ConfigFile, string, error) {
+	absolute, err := resolveConfigPath(".", configFile)
+	if err != nil {
+		return ConfigFile{}, "", err
+	}
+	data, err := os.ReadFile(absolute)
+	if err != nil {
+		return ConfigFile{}, absolute, err
+	}
+	var file ConfigFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return ConfigFile{}, absolute, fmt.Errorf("parse %s: %w", absolute, err)
+	}
+	return file, absolute, nil
+}
+
+func configRole(configFile string) (string, error) {
+	file, _, err := loadConfigFile(configFile)
+	if err != nil {
+		return "", err
+	}
+	if file.Role != "client" && file.Role != "server" {
+		return "", fmt.Errorf("role must be client or server")
+	}
+	return file.Role, nil
 }
 
 func LoadApp(projectRoot, configFile string) (*App, error) {
@@ -22,15 +56,7 @@ func LoadApp(projectRoot, configFile string) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	if configFile == "" {
-		configFile = defaultConfigFile
-	}
-
-	path := configFile
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(root, path)
-	}
-	absolute, err := filepath.Abs(path)
+	absolute, err := resolveConfigPath(root, configFile)
 	if err != nil {
 		return nil, fmt.Errorf("config path: %w", err)
 	}
@@ -43,40 +69,44 @@ func LoadApp(projectRoot, configFile string) (*App, error) {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
 
-	app := &App{Root: root, ConfigPath: absolute}
-
-	var servers ServerConfig
-	if err := json.Unmarshal(data, &servers); err == nil {
-		if err := prepareServerConfig(&servers, root); err != nil {
-			return nil, fmt.Errorf("%s: %w", absolute, err)
-		}
-		app.IsServer = true
-		app.Servers = servers
-		return app, nil
-	}
-
-	config := defaults()
-	if err := json.Unmarshal(data, &config); err != nil {
+	var file ConfigFile
+	if err := json.Unmarshal(data, &file); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", absolute, err)
 	}
-	config.applyDefaults()
-	if err := config.validate(); err != nil {
-		return nil, fmt.Errorf("%s: %w", absolute, err)
+	if file.Role != "client" && file.Role != "server" {
+		return nil, fmt.Errorf("%s: role must be client or server", absolute)
+	}
+	if len(file.Items) == 0 {
+		return nil, fmt.Errorf("%s: no items", absolute)
 	}
 
-	app.Config = config
-	app.Dir = config.Dir
-	if !filepath.IsAbs(app.Dir) {
-		app.Dir = filepath.Join(root, app.Dir)
-	}
-	return app, nil
-}
-
-func (app *App) serverEntry(name string) (ServerEntry, error) {
-	for _, entry := range app.Servers {
-		if entry.Name == name {
-			return entry, nil
+	app := &App{Role: file.Role}
+	for index, raw := range file.Items {
+		if file.Role == "client" {
+			config := defaults()
+			if err := json.Unmarshal(raw, &config); err != nil {
+				return nil, fmt.Errorf("item %d: %w", index, err)
+			}
+			config.applyDefaults()
+			if err := config.validate(); err != nil {
+				return nil, fmt.Errorf("item %d: %w", index, err)
+			}
+			if !filepath.IsAbs(config.Dir) {
+				config.Dir = filepath.Join(root, config.Dir)
+			}
+			app.Clients = append(app.Clients, config)
+		} else {
+			entry := ServerEntry{}
+			if err := json.Unmarshal(raw, &entry); err != nil {
+				return nil, fmt.Errorf("item %d: %w", index, err)
+			}
+			app.Servers = append(app.Servers, entry)
 		}
 	}
-	return ServerEntry{}, fmt.Errorf("unknown client: %s", name)
+	if file.Role == "server" {
+		if err := prepareServerConfig(&app.Servers, root); err != nil {
+			return nil, fmt.Errorf("%s: %w", absolute, err)
+		}
+	}
+	return app, nil
 }

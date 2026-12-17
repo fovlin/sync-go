@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"acovia.net/sync-go/internal/record"
 	"acovia.net/sync-go/internal/tunnel"
@@ -13,8 +14,18 @@ import (
 
 const chunkSize = 16 * 1024
 
-func runServer(app *App) error {
-	listener, err := net.Listen("tcp", listenAddr)
+func findEntry(entries ServerConfig, name string) (ServerEntry, error) {
+	for _, entry := range entries {
+		if entry.Name == name {
+			return entry, nil
+		}
+	}
+	return ServerEntry{}, fmt.Errorf("unknown client: %s", name)
+}
+
+func runServer(entries ServerConfig) error {
+	address := net.JoinHostPort(defaultAddr, strconv.Itoa(defaultPort))
+	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return err
 	}
@@ -33,7 +44,7 @@ func runServer(app *App) error {
 				record.Warn(err)
 				return
 			}
-			entry, err := app.serverEntry(name)
+			entry, err := findEntry(entries, name)
 			if err != nil {
 				record.Warn("client", name, err)
 				return

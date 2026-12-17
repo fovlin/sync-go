@@ -1,7 +1,7 @@
 # sync-go
 
-Server-to-client file sync over a self-contained encrypted TCP tunnel. The server
-and the client are the same binary; the shape of the config decides which one runs.
+Server-to-client file sync over a self-contained encrypted TCP tunnel. Server and
+client are the same binary; one process runs every item in the config file.
 
 ## Build
 
@@ -14,65 +14,97 @@ go build -o sync-go .
 ## Run
 
 ```
-sync-go -c config/sync.json [--now]
+sync-go [-c config/sync.json] [--now]           # background
+sync-go run [-c config/sync.json] [--now]       # foreground
+sync-go stop [-c config/sync.json]              # stop the daemon
+sync-go reload [-c config/sync.json] [--now]    # restart with the current config
 ```
 
-A JSON **array** config starts the server (listening on `127.0.0.1:7280`); a JSON
-**object** config starts the client. The client connects every `interval` and
-downloads changed files, then closes the connection. Without `--now` the first
-sync waits one full interval. The server never starts a sync on its own.
+If the config file does not exist, an interactive wizard creates it.
 
-## Client config
+By default the process forks into the background and prints its PID. Use `run`
+to keep it in the foreground. `stop` signals the daemon; `reload` stops it and
+starts it again so config changes take effect. Daemon output is appended to
+`~/.local/share/sync-go/sync-go.log`.
 
+The client and the server each have one instance lock and one PID file
+(`sync-go-c.pid` and `sync-go-s.pid`) under `~/.local/share/sync-go/`, so one
+machine runs at most one client process and one server process. Stale PID files
+are harmless: the lock port decides whether an instance is running.
+
+## Configuration
+
+The config is one object with a process-level `role` and an `items` array. All
+items share the role; each item is an independent config.
+
+Client config (`config/sync.json`):
+
+```json
+{
+  "role": "client",
+  "items": [
+    {
+      "name": "laptop",
+      "addr": "127.0.0.1",
+      "port": 7280,
+      "dir": "data",
+      "token": "laptop-secret",
+      "interval": "30m",
+      "ignore": ["*.tmp", "logs/**"],
+      "delete": false
+    }
+  ]
+}
 ```
-config/sync.json
+
+Server config (`config/server.json`):
+
+```json
+{
+  "role": "server",
+  "items": [
+    {
+      "name": "laptop",
+      "dir": "data/laptop",
+      "token": "laptop-secret",
+      "ignore": ["*.tmp", "logs/**"]
+    }
+  ]
+}
 ```
+
+Client item fields:
 
 | Field | Description |
 | --- | --- |
-| `name` | Client identity; must match a server entry |
+| `name` | Client identity; must match a server item |
 | `addr` | Server address (default: `127.0.0.1`) |
 | `port` | Server port (default: `7280`) |
 | `dir` | Destination directory (default: `data`) |
 | `token` | Shared secret for this client (required) |
-| `interval` | Duration string such as `30s`, `5m`, `1h` (default: `30m`) |
+| `interval` | Duration such as `30s`, `5m`, `1h` (default: `30m`) |
 | `ignore` | Glob patterns relative to `dir`, e.g. `*.tmp`, `logs/**` |
 | `delete` | When true, local files missing from the server are deleted |
 
-## Server config
-
-```
-config/server.json
-```
-
-An array of entries, one per client. `name` selects the source directory; each
-client gets its own root and its own token.
-
-```
-[
-  {
-    "name": "laptop",
-    "dir": "data/laptop",
-    "token": "laptop-secret",
-    "ignore": ["*.tmp", "logs/**"]
-  }
-]
-```
+Server item fields:
 
 | Field | Description |
 | --- | --- |
-| `name` | Client identity (required, unique) |
+| `name` | Client identity; selects the source directory (required, unique) |
 | `dir` | Source directory for this client (required) |
 | `token` | Token for this client (required) |
 | `ignore` | Glob patterns relative to `dir` |
 
-Relative dirs resolve against the directory containing the config file.
+Relative directories resolve against the directory containing the config file.
+
+Without `--now` the first sync waits one full interval; the server never starts a
+sync on its own.
 
 ## How sync works
 
-There is no index file and no full file list is ever built. The client sends its
-name and deletion flag in a short plaintext handshake, then the session is
-encrypted with AES-GCM using a key derived from that client's token.
+There is no index file and no full file list is built. The client sends its name
+and deletion flag in a short plaintext handshake, then the session is encrypted
+with AES-GCM using a key derived from that client's token.
 
 When the client's `delete` is enabled, the session starts with a streaming check:
 the client walks its directory and asks the server about each path one by one,
@@ -80,10 +112,10 @@ deleting the ones the server no longer has.
 
 Then the server walks its directory one file at a time. For each file it sends
 `info {path, mtime, size}`; the client replies `decide` with `ok` when its local
-file matches (no hash computed), or with its SHA-256 hash when the file is
-missing or its size/seconds-level mtime differs. The server hashes only those
-candidates: equal hashes produce a `touch` command that aligns the local mtime,
-different hashes produce a `file` transfer. After writing a file the client uses
+file matches (no hash computed), or with its SHA-256 hash when the file is missing
+or its size/seconds-level mtime differs. The server hashes only those candidates:
+equal hashes produce a `touch` command that aligns the local mtime, different
+hashes produce a `file` transfer. After writing a file the client uses
 `os.Chtimes`, so stable files are skipped on the next round. The walk ends with
 `done`.
 

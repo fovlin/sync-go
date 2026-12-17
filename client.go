@@ -12,12 +12,12 @@ import (
 	"acovia.net/sync-go/internal/tunnel"
 )
 
-func runClient(app *App, now bool) error {
-	interval, err := app.Config.duration()
+func runClient(config *Config, now bool) error {
+	interval, err := config.duration()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(app.Dir, 0755); err != nil {
+	if err := os.MkdirAll(config.Dir, 0755); err != nil {
 		return err
 	}
 	if !now {
@@ -25,34 +25,35 @@ func runClient(app *App, now bool) error {
 		time.Sleep(interval)
 	}
 	for {
-		if err := syncOnce(app); err != nil {
+		if err := syncOnce(config); err != nil {
 			record.Warn("sync:", err)
 		}
 		time.Sleep(interval)
 	}
 }
 
-func syncOnce(app *App) error {
-	address := net.JoinHostPort(app.Config.Addr, strconv.Itoa(app.Config.Port))
+func syncOnce(config *Config) error {
+	address := net.JoinHostPort(config.Addr, strconv.Itoa(config.Port))
 	conn, err := net.Dial("tcp", address)
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
-	if err := tunnel.SendHello(conn, app.Config.Name, app.Config.Delete); err != nil {
+	if err := tunnel.SendHello(conn, config.Name, config.Delete); err != nil {
+		conn.Close()
 		return err
 	}
-	channel, err := tunnel.Wrap(conn, app.Config.Token)
+	channel, err := tunnel.Wrap(conn, config.Token)
 	if err != nil {
+		conn.Close()
 		return err
 	}
 	defer channel.Close()
-	record.Info("syncing to", address, "as", app.Config.Name)
+	record.Info("syncing to", address, "as", config.Name)
 
 	deletes := 0
-	if app.Config.Delete {
+	if config.Delete {
 		var err error
-		deletes, err = checkDeletions(app, channel)
+		deletes, err = checkDeletions(config, channel)
 		if err != nil {
 			return err
 		}
@@ -66,7 +67,7 @@ func syncOnce(app *App) error {
 		}
 		switch message.Type {
 		case msgInfo:
-			ok, err := decide(app, channel, message)
+			ok, err := decide(config, channel, message)
 			if err != nil {
 				return err
 			}
@@ -74,14 +75,14 @@ func syncOnce(app *App) error {
 				unchanged++
 			}
 		case msgTouch:
-			full := filepath.Join(app.Dir, filepath.FromSlash(message.Path))
+			full := filepath.Join(config.Dir, filepath.FromSlash(message.Path))
 			stamp := time.Unix(message.Mtime, 0)
 			if err := os.Chtimes(full, stamp, stamp); err != nil {
 				return err
 			}
 			touches++
 		case msgFile:
-			if err := receiveFile(app, channel, message.Path, message.Size, message.Mtime); err != nil {
+			if err := receiveFile(config, channel, message.Path, message.Size, message.Mtime); err != nil {
 				return err
 			}
 			downloads++
@@ -95,9 +96,9 @@ func syncOnce(app *App) error {
 	}
 }
 
-func checkDeletions(app *App, channel *tunnel.Conn) (int, error) {
+func checkDeletions(config *Config, channel *tunnel.Conn) (int, error) {
 	deletes := 0
-	err := walk(app.Dir, app.Config.Ignore, func(path string, _ os.FileInfo) error {
+	err := walk(config.Dir, config.Ignore, func(path string, _ os.FileInfo) error {
 		if err := channel.WriteJSON(msg{Type: msgCheck, Path: path}); err != nil {
 			return err
 		}
@@ -109,7 +110,7 @@ func checkDeletions(app *App, channel *tunnel.Conn) (int, error) {
 			return fmt.Errorf("unexpected check reply for %s", path)
 		}
 		if !reply.Exists {
-			if err := os.Remove(filepath.Join(app.Dir, filepath.FromSlash(path))); err != nil {
+			if err := os.Remove(filepath.Join(config.Dir, filepath.FromSlash(path))); err != nil {
 				return err
 			}
 			deletes++
@@ -125,8 +126,8 @@ func checkDeletions(app *App, channel *tunnel.Conn) (int, error) {
 	return deletes, nil
 }
 
-func decide(app *App, channel *tunnel.Conn, info msg) (bool, error) {
-	full := filepath.Join(app.Dir, filepath.FromSlash(info.Path))
+func decide(config *Config, channel *tunnel.Conn, info msg) (bool, error) {
+	full := filepath.Join(config.Dir, filepath.FromSlash(info.Path))
 	current, err := os.Stat(full)
 	if err == nil && current.Size() == info.Size && current.ModTime().Unix() == info.Mtime {
 		return true, channel.WriteJSON(msg{Type: msgDecide, Path: info.Path, Ok: true})
@@ -145,8 +146,8 @@ func decide(app *App, channel *tunnel.Conn, info msg) (bool, error) {
 	return false, channel.WriteJSON(msg{Type: msgDecide, Path: info.Path, Hash: hash})
 }
 
-func receiveFile(app *App, channel *tunnel.Conn, path string, size int64, mtime int64) error {
-	full := filepath.Join(app.Dir, filepath.FromSlash(path))
+func receiveFile(config *Config, channel *tunnel.Conn, path string, size int64, mtime int64) error {
+	full := filepath.Join(config.Dir, filepath.FromSlash(path))
 	if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
 		return err
 	}

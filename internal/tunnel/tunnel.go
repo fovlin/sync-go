@@ -21,11 +21,13 @@ type Conn struct {
 	kind byte
 }
 
+type helloMsg struct {
+	Name  string `json:"name"`
+	Check bool   `json:"check"`
+}
+
 func SendHello(conn net.Conn, name string, check bool) error {
-	data, err := json.Marshal(struct {
-		Name  string `json:"name"`
-		Check bool   `json:"check"`
-	}{Name: name, Check: check})
+	data, err := json.Marshal(helloMsg{Name: name, Check: check})
 	if err != nil {
 		return err
 	}
@@ -51,10 +53,7 @@ func ReceiveHello(conn net.Conn) (string, bool, error) {
 	if _, err := io.ReadFull(conn, data); err != nil {
 		return "", false, err
 	}
-	var hello struct {
-		Name  string `json:"name"`
-		Check bool   `json:"check"`
-	}
+	var hello helloMsg
 	if err := json.Unmarshal(data, &hello); err != nil {
 		return "", false, err
 	}
@@ -71,19 +70,6 @@ func Wrap(conn net.Conn, token string) (*Conn, error) {
 		return nil, err
 	}
 	return &Conn{conn: conn, aead: aead}, nil
-}
-
-func Dial(addr, token string) (*Conn, error) {
-	conn, err := net.Dial("tcp", addr)
-	if err != nil {
-		return nil, err
-	}
-	tunnel, err := Wrap(conn, token)
-	if err != nil {
-		conn.Close()
-		return nil, err
-	}
-	return tunnel, nil
 }
 
 func key(token string) []byte {
